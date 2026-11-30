@@ -9,10 +9,9 @@ export function checkVersion(actual, expected) {
 }
 
 export const deny = [{ action: "*", resource: "*", effect: "deny" }]
-export const codingAgents = { build: { steps: 5, permissions: [...deny, { action: "goat_verify_text", resource: "*", effect: "allow" }] },
-  "goat-code-worker": { steps: 5, permissions: deny }, "goat-local-text": { steps: 1, permissions: deny } }
-export const projectAgents = { ...codingAgents, "goat-code-worker": { steps: 24, permissions: deny },
-  "goat-project-auditor": { steps: 6, permissions: deny } }
+export const codingAgents = { build: { permissions: [...deny, { action: "goat_verify_text", resource: "*", effect: "allow" }] },
+  "goat-code-worker": { permissions: deny }, "goat-local-text": { permissions: deny } }
+export const projectAgents = { ...codingAgents, "goat-project-auditor": { permissions: deny } }
 
 export async function signProject(env, options, privateKey, publicKey) {
   const root = await realpath(options.project)

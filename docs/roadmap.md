@@ -4,7 +4,7 @@
 |---|---|
 | Configuration and Manager decisions | Persistent opt-in controls and role assignments; intent-preserving Standard and Resink planning; capability-tier routing. |
 | Verified execution | Scoped Workers, protected checks and a separate Auditor, first for single-file tasks and then for multi-file projects. |
-| Parallel orchestration | Dependency-aware scheduling, scoped snapshot integration, shared request budgets and one bounded rework round. |
+| Parallel orchestration | Dependency-aware scheduling, scoped snapshot integration, shared request accounting and one bounded rework round. |
 | Workspace execution | Native discovery and permissions in OpenCode Build, followed by conflict-checked application of verified edits. |
 | Portable core | Planning and execution contracts separated from host-specific sessions, permissions, verification and writes. |
 | Distribution | Matched npm packages with native global and project-local installation tested on the supported OpenCode host. |

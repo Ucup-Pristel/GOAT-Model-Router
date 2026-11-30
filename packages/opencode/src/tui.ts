@@ -31,7 +31,7 @@ export default Plugin.define({
             if (verb === "mode") {
               const mode = await context.ui.dialog.select({ title: "GOAT mode", current: config.mode, options: [
                 { title: "Standard", value: "standard", description: "Use for ordinary Build workspace tasks; keep the user's plan." },
-                { title: "Resink", value: "resink", description: "Allow planning for decision requests; ordinary workspace edits require Standard." },
+                { title: "Resink", value: "resink", description: "Have the Manager plan subtasks from your objective." },
               ] })
               if (mode) await goat.setConfig({ config: { ...config, mode } }, location)
               return

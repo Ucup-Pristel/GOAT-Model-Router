@@ -1,7 +1,6 @@
 import type { CapabilityTier } from "./manager/contracts.js"
 
-// An empty dependsOn is an explicit Owner assertion of semantic independence.
-// Without this signed description the original ordered plan applies.
+// Prerequisites describe data and ordering, never permission to perform effects.
 export type ScheduledTask = {
   objective: string; dependsOn: string[]; read: string[]; write: string[]
   criteria: string[]; tier?: CapabilityTier; suites: string[]
@@ -18,20 +17,20 @@ export function validateSchedule(project: ScheduledProject, workspace = false) {
   const s = project.schedule
   if (s === undefined) return
   const bounded = (v: unknown, max: number) => typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v <= max
-  const list = (v: unknown): v is string[] => Array.isArray(v) && (workspace || v.length <= 20) &&
-    v.every(x => typeof x === "string" && x.trim() && x.length <= 512) && new Set(v).size === v.length
+  const list = (v: unknown): v is string[] => Array.isArray(v) &&
+    v.every(x => typeof x === "string" && x.trim()) && new Set(v).size === v.length
   if (!s || Object.keys(s).some(k => !["tasks","concurrency","maxRequests"].includes(k)) ||
-    !Array.isArray(s.tasks) || !bounded(s.tasks.length, 4) ||
+    !Array.isArray(s.tasks) || !s.tasks.length ||
     !bounded(s.concurrency === undefined ? 3 : s.concurrency, 4) ||
-    !bounded(s.maxRequests === undefined ? 48 : s.maxRequests, 48)) throw Error("Invalid signed schedule")
+    s.maxRequests !== undefined && !bounded(s.maxRequests, Number.MAX_SAFE_INTEGER)) throw Error("Invalid signed schedule")
   const ids = s.tasks.map((_, i) => taskId(i))
   const writers = new Map<string, string>()
   for (const [i, t] of s.tasks.entries()) {
     if (!t || Object.keys(t).some(k => !["objective","dependsOn","read","write","criteria","tier","suites"].includes(k)) ||
-      typeof t.objective !== "string" || !t.objective.trim() || t.objective !== t.objective.trim() || !workspace && t.objective.length > 512 ||
+      typeof t.objective !== "string" || !t.objective.trim() || t.objective !== t.objective.trim() ||
       t.tier !== undefined && !["L1","L2","L3"].includes(t.tier) ||
       !list(t.dependsOn) || !t.dependsOn.every(id => ids.includes(id)) ||
-      !list(t.criteria) || !t.criteria.length || !list(t.write) || !t.write.length || !list(t.read) || !list(t.suites) ||
+       !list(t.criteria) || !t.criteria.length || !list(t.write) || !list(t.read) || !list(t.suites) ||
       !t.suites.every(path => project.files.some(f => f.role === "test" && f.path === path)) ||
       !t.read.every(path => !t.write.includes(path) && project.files.some(f => f.path === path)) ||
       !t.write.every(path => project.files.some(f => f.path === path && f.role === "edit"))) throw Error(`Invalid scope or dependency for ${ids[i]}`)
@@ -54,6 +53,10 @@ export function validateSchedule(project: ScheduledProject, workspace = false) {
   }
 }
 
+export class TaskBlocked extends Error {
+  constructor(readonly reason:"authorization-required"|"missing-scoped-change") { super(reason) }
+}
+
 // Scan in Owner order whenever a slot opens. Completed means the task's
 // change set was integrated, not merely that the model finished speaking.
 export async function runReady(deps: readonly string[][], limit: number, selected: Set<number>,
@@ -62,6 +65,7 @@ export async function runReady(deps: readonly string[][], limit: number, selecte
   const done = new Set(deps.flatMap((_, i) => selected.has(i) ? [] : [taskId(i)]))
   const active = new Map<number, Promise<void>>()
   let failure: { error: unknown } | undefined
+  let blocker: TaskBlocked | undefined
   try {
     while (pending.size || active.size) {
       if (failure) break
@@ -70,14 +74,21 @@ export async function runReady(deps: readonly string[][], limit: number, selecte
         if (!deps[i].every(id => done.has(id))) continue
         pending.delete(i)
         active.set(i, run(i).then(() => { done.add(taskId(i)) }, error => {
+          // No report/commit: leave this prerequisite unsatisfied. Independent
+          // branches can still complete; a fatal error still interrupts them.
+          if (error instanceof TaskBlocked) { blocker ??= error; return }
           if (!failure) { failure = { error }; interrupt?.() }
           else if (failure.error instanceof Error && failure.error.name === "AbortError") failure = { error }
         })
           .finally(() => active.delete(i)))
       }
-      if (!active.size) throw Error("No ready task in signed schedule")
+      if (!active.size) {
+        if (blocker) break
+        throw Error("No ready task in signed schedule")
+      }
       await Promise.race(active.values())
     }
   } finally { await Promise.all(active.values()) }
   if (failure) throw failure.error
+  if (blocker) throw blocker
 }

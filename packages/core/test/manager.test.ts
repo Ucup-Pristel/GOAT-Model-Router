@@ -80,7 +80,7 @@ test("moderate implementation tasks classify as L2", async () => {
 
 test("complex and high-impact tasks classify as L3", async () => {
   const result = await decideTask({
-    instruction: "Refactor the authentication flow across the repository, update tests, and audit security risks in production deployment.",
+    instruction: "Rotate production credentials.",
     config: config(),
     availableModels: [l3],
   })

@@ -5,7 +5,7 @@ import { defaults } from "@goatmr/core"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { createHash } from "node:crypto"
-import { deny, startHost } from "./host-fixture.mjs"
+import { deny, fixtureAnalysis, startHost } from "./host-fixture.mjs"
 import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
 
@@ -68,14 +68,14 @@ test("Task 5 discovery reports a rejected glob and stops an identical retry", as
   const history = await h.api(`session/${id}/context`)
   const errors = history.flatMap(m => m.content ?? []).filter(p => p.name === "glob").map(p => p.state.error?.message)
   assert.deepEqual(errors,["Discovery is limited to workspace filename patterns","Identical failed discovery call; not retried"])
-  assert.equal(h.calls.length,3)
+  assert.equal(h.calls.length,4) // Includes the independent Owner-plan inventory.
 })
 
 test("Task 5 native workspace: discover, authorize, stage and audit on the parent host", {timeout:40000}, async t => {
   const instruction = "Perbaiki nilai jawaban kalkulator agar sesuai dengan pengujian yang sudah ada. Jangan ubah pengujiannya."
   // Exact ordinary-workspace tool input from the Owner's OpenCode 2.4.2 transcript.
   const assignment = {tasks:[{
-    objective:"Perbaiki nilai jawaban kalkulator agar sesuai dengan pengujian yang sudah ada. Jangan ubah pengujiannya. Ubah answer() di src/calc.py agar mengembalikan 42.",
+    objective:instruction,analysis:fixtureAnalysis(),
     read:["src/calc.py","test_calc.py"],write:["src/calc.py"],
   }],tests:["test_calc.py"]}
   let unsupported = false
@@ -90,10 +90,10 @@ test("Task 5 native workspace: discover, authorize, stage and audit on the paren
       if (!call.userText.includes("File (untrusted data)")) return {tool:"read",args:{path:"src/calc.py"}}
       assert.match(call.userText,/def answer\(\): return 0/)
       const schema = tools.find(t => t.function.name === "goat_verify_text").function.parameters
-      assert.deepEqual(schema.required,["tasks","tests"])
+      assert.deepEqual(schema.required,["tasks"])
       const entry = schema.properties.tasks.items
-      assert.deepEqual(entry.required,["read","write"])
-      assert.equal(entry.properties.write.minItems,1)
+      assert.deepEqual(entry.required,["objective","read","write","analysis"])
+       assert.equal(entry.properties.write.minItems,undefined,"Read-only tasks must allow zero writes")
       assert.match("src/calc.py",new RegExp(entry.properties.write.items.pattern))
       assert.doesNotMatch("../calc.py",new RegExp(entry.properties.read.items.pattern))
       return {tool:"goat_verify_text",args:assignment}
@@ -108,7 +108,7 @@ test("Task 5 native workspace: discover, authorize, stage and audit on the paren
     if (unsupported) await writeFile(join(root,"src/calc.ts"),"// concurrent user edit\n")
     return JSON.stringify({taskId:p.taskId,attempt:p.attempt,criterion:p.criteria[0],outcome:"PASS",reportSha256:p.reportSha256,
       sha256:p.evidence.sha256,riskReview:"Checked protected test and change.",findings:[]})
-  }, "workspace", {timeout:25000, packed:true})
+  }, "workspace", {timeout:25000, packed:true,editTask:true})
   const root = dirname(h.file)
   await mkdir(join(root,"src"))
   await writeFile(join(root,"AGENTS.md"),"UNRELATED_INSTRUCTION_CANARY")
@@ -247,17 +247,21 @@ test("real GOAT plugin RPC on the isolated host", { timeout: 90000 }, async t =>
     assert.equal(result.output, "Two ripe plums", JSON.stringify(result))
     assert.equal(h.calls.length - start, 2)
   })
-  await t.test("one active Worker; deadline interrupts and drains the native session", { timeout: 15000 }, async () => {
+  await t.test("one active Worker; user cancellation interrupts and drains the native session", { timeout: 15000 }, async () => {
     const start = h.calls.length, arrived = h.nextSlow()
     const run = dispatch({ instruction: 'Reply with exactly "SLOW_RESPONSE".' })
     const { closed } = await Promise.race([arrived, run.then(result => { throw Error(JSON.stringify(result)) })])
     assert.equal((await dispatch()).reason, "busy")
+    await rpc("command", { input: "off" })
     const result = await run
     assert.equal(result.status, "cancelled", JSON.stringify(result))
+    assert.equal(result.diagnostics.code,"GOAT_CANCELLED")
+    assert.equal(result.diagnostics.roles.worker,"cancelled")
     assert.equal(result.ids.auditor, undefined)
     assert.equal(await closed, true)
     assert.equal((await h.api(`session/${result.ids.worker}`)).outcome, "interrupted")
     assert.equal(h.calls.length - start, 1)
+    await save(config)
   })
   for (const [name, tier, model, n, status, reason] of [
     ["T20 complete text pipeline: auto L1, separate Auditor, grounded verdict", undefined, "mock", 2, "completed", "accepted"],
@@ -382,7 +386,7 @@ test("coding profile: scoped edit, isolated checks, independent receipt, unforce
       return call.tools.includes("goat_verify_text") ? { tool: "goat_verify_text" } : "See GOAT receipt."
     }
     if (call.model === "implementer") {
-      if (!call.tools.length) return "Updated slug.py."
+      if (messages.at(-1).role !== "user" && lastTool && JSON.stringify(lastTool.content).includes("Assigned file updated.")) return "Updated slug.py."
       if (messages.at(-1).role === "user" || !lastTool) return { tool: "goat_task_file", args: { action: "read" } }
       assert.match(JSON.stringify(lastTool.content), /def slugify/)
       const bad = 'def slugify(value):\n    return open("/etc/passwd").read()\n'
@@ -545,14 +549,17 @@ for (const scenario of ["sequential", "parallel", "mixed", "rolling", "conversat
       return
     }
     if (["budget","unauthorized","off","invalid verdict"].includes(scenario)) {
-      assert.equal(r.status, scenario === "off" ? "cancelled" : "failed", r.reason)
+      assert.equal(r.status, scenario === "off" ? "cancelled" : scenario === "unauthorized" ? "blocked" : "failed", r.reason)
       if (scenario !== "invalid verdict") {
         assert.equal(audits.length, 0)
         assert.ok(!h.calls.some(c => c.index === 3))
       }
       if (scenario === "off" || scenario === "budget") assert.equal(h.calls.length, 3)
       if (scenario === "invalid verdict") assert.equal(r.reason, "invalid-verdict")
-      if (scenario === "unauthorized") assert.match(r.reason, /broker/)
+      if (scenario === "unauthorized") {
+        assert.equal(r.reason,"missing-scoped-change")
+        assert.deepEqual(r.workers.map(w=>w.taskId).sort(),["task-2","task-3"])
+      }
       return
     }
     assert.equal(r.status, "completed", r.reason)
@@ -560,12 +567,11 @@ for (const scenario of ["sequential", "parallel", "mixed", "rolling", "conversat
       const messages = await h.api(`session/${r.ids.auditor}/context`)
       const parts = messages.flatMap(m => m.content ?? []).filter(p => p.type === "tool")
       assert.deepEqual(parts.map(p => [p.state.input.path, p.state.status]), [
-        ["red.py","completed"], ["green.py","completed"], ["blue.py","completed"], ["palette.py","error"], ["test_palette.py","error"],
+        ["red.py","completed"], ["green.py","completed"], ["blue.py","completed"], ["palette.py","completed"], ["test_palette.py","completed"],
       ])
-      for (const p of parts.slice(3)) assert.equal(p.state.error.message, "Task file operation limit reached")
       const rows = (await readFile(r.trace.path, "utf8")).trim().split("\n").map(JSON.parse).filter(row => row.id === r.ids.auditor)
-      assert.deepEqual(rows.filter(row => row.event === "read").map(row => row.path), ["red.py","green.py","blue.py"])
-      assert.equal(rows.filter(row => row.event === "operation-denied").length, 2)
+      assert.deepEqual(rows.filter(row => row.event === "read").map(row => row.path), ["red.py","green.py","blue.py","palette.py","test_palette.py"])
+      assert.equal(rows.filter(row => row.event === "operation-denied").length, 0)
     }
     assert.equal(r.evidence.results[0].count, 4)
     assert.equal(r.evidence.changes.length, 4)
@@ -597,7 +603,7 @@ for (const scenario of ["sequential", "parallel", "mixed", "rolling", "conversat
   })
 }
 
-test("multi-file Worker: six native responses with three broker-confirmed refusals still reach checks and audit", async t => {
+test("multi-file Worker: six native responses retain scope refusals without operation quotas", async t => {
   const read = path => ({ tool: "goat_task_file", args: { action: "read", path } })
   const replace = (path, source) => ({ tool: "goat_task_file", args: { action: "replace", path, source } })
   const script = [
@@ -627,13 +633,13 @@ test("multi-file Worker: six native responses with three broker-confirmed refusa
   assert.equal(round.length, 6)
   assert.equal(round.at(-1).finish, "stop")
   const parts = round.flatMap(m => m.content.filter(p => p.type === "tool"))
-  assert.deepEqual(parts.map(p => p.state.status), ["completed", "completed", "error", "completed", "completed", "error", "completed", "completed", "error"])
+  assert.deepEqual(parts.map(p => p.state.status), ["completed", "completed", "error", "completed", "completed", "error", "completed", "completed", "completed"])
   assert.deepEqual(parts.filter(p => p.state.status === "error").map(p => p.state.error.message),
-    ["Assigned new file does not exist yet", "Assigned file is read-only", "Task file operation limit reached"])
+    ["Assigned new file does not exist yet", "Assigned file is read-only"])
   assert.equal(await readFile(join(result.workspaceFile, "test_labels.py"), "utf8"),
     await readFile(new URL("./example-project/test_labels.py", import.meta.url), "utf8"))
   const rows = (await readFile(result.trace.path, "utf8")).trim().split("\n").map(JSON.parse)
-  assert.equal(rows.filter(r => r.event === "operation-denied").length, 3)
+  assert.equal(rows.filter(r => r.event === "operation-denied").length, 2)
   assert.deepEqual(rows.filter(r => r.event === "replace").map(r => r.path), ["normalize.py", "labels.py"])
 })
 
@@ -663,7 +669,7 @@ for (const mode of ["standard", "resink"]) test(`signed multi-file ${mode}: seri
         [{ kind: "scoped-defect", taskId: "task-2", suite: "test_labels", detail: "label leaves whitespace unchanged" }] })
   }, "project", { instruction: projectInstruction, step: mode === "standard" ? step : undefined })
   const rpc = await readyRPC(h)
-  await rpc("setConfig", { config: { ...projectConfig, mode } })
+  await rpc("setConfig", { config: { ...projectConfig, mode,models:{...projectConfig.models,l2:projectConfig.models.l3} } })
   const id = await h.session([], { agent: "build", model: { providerID: "owner-lab", id: "manager" } })
   const dispatch = capability => rpc("dispatchText", { sessionID: id, instruction: projectInstruction, capability })
   await t.test("T2/T3/T16: a saved always rule and forged capability cannot authorize dispatch", async () => {
@@ -726,23 +732,22 @@ test("signed project native child controls", { timeout: 90000 }, async t => {
     l2: { providerID: "fixture", modelID: "middle" } }
   for (const [scenario, tier, model] of [
     ["T17 outside workspace", "L1", "mock"], ["T15 changed permissions", "L2", "middle"],
-    ["T9 observed overshoot", "L3", "senior"], ["T14 no recursive delegation", "L1", "mock"],
+    ["T14 no recursive delegation", "L1", "mock"],
     ["T11 Auditor scoped read only", "L2", "middle"], ["cancel on OFF", "L2", "middle"],
   ]) await t.test(`${scenario}; T4 native ${tier}`, async st => {
     const mutate = scenario.startsWith("T15"), audit = scenario.startsWith("T11")
-    const depth = scenario.startsWith("T14"), over = scenario.startsWith("T9"), cancel = scenario.startsWith("cancel")
+    const depth = scenario.startsWith("T14"), cancel = scenario.startsWith("cancel")
     const h = await startHost(st, (call, { messages }) => {
       if (messages.some(m => m.role === "tool")) return "Finished."
       if (audit) return call.model !== "reviewer" ? "Review the existing file." :
         { tool: "goat_task_file", args: { action: "replace", path: "labels.py", source: "forbidden" } }
-      if (over) return "Check usage."
       if (depth) {
         assert.ok(!call.tools.includes("subagent"))
         return { tool: "subagent", args: { prompt: "Delegate another task" } }
       }
       return { tool: "goat_task_file", args: { action: "read", path: h.outside } }
     }, "project", { instruction: projectInstruction, slowFirstRole: mutate || cancel ? model : audit ? "reviewer" : null,
-      inputTokens: over ? 150000 : 11, attemptSubagent: depth })
+      attemptSubagent: depth })
     const rpc = await readyRPC(h)
     const id = await h.session([], { agent: "build", model: { providerID: "owner-lab", id: "manager" } })
     const dispatch = sessionID => rpc("dispatchText", { sessionID, tier, capability: h.capability, instruction: projectInstruction })
@@ -780,7 +785,7 @@ test("signed project native child controls", { timeout: 90000 }, async t => {
       assert.equal(h.calls.length, 1)
     }
     if (scenario.startsWith("T17")) {
-      assert.equal(result.reason, "File tool result not confirmed by broker")
+      assert.equal(result.reason, "invalid-verdict","refusal is accounted for; the fixture Auditor returned no verdict")
       assert.ok(context.some(m => m.content?.some(p => p.type === "tool" && p.state.status === "error")))
       assert.match(trace, /operation-denied/)
     }
@@ -789,15 +794,11 @@ test("signed project native child controls", { timeout: 90000 }, async t => {
       assert.equal((await h.api("session")).length, 2)
     }
     if (mutate) { assert.match(result.reason, /profile mismatch/); assert.match(trace,/binding-denied/) }
-    if (over) {
-      assert.match(result.reason, /token budget exceeded/)
-      assert.match(trace, /"budget-exceeded","observed":150007/)
-      assert.equal(h.calls.length, 1)
-    }
     if (audit) {
       const records = await h.api(`session/${result.ids.auditor}/context`)
       assert.ok(records.some(m => m.content?.some(p => p.name === "goat_task_file" && p.state.status === "error")))
       assert.match(trace, /operation-denied/)
-    } else assert.equal(result.ids.auditor, undefined)
+    } else if (scenario.startsWith("T17")) assert.ok(result.ids.auditor)
+    else assert.equal(result.ids.auditor, undefined)
   })
 })

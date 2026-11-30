@@ -15,7 +15,9 @@ export type RuntimeOperation =
 export type RuntimeState = "queued" | "authorized" | "running" | "auditing" | "completed" | "failed" | "blocked" | "cancelled"
 
 export type RuntimeBudget = {
+  /** Legacy hint. Zero means dry-run; positive values are not request ceilings. */
   readonly maxModelRequests: number
+  /** Legacy advisory field, not an execution deadline. */
   readonly maxDurationMs: number
   readonly maxWorkerRetries: number
   readonly maxAuditorRetries: number
@@ -28,8 +30,9 @@ export class RoleBudget {
   private used = 0
   private readonly tokens = new Map<string, number>()
 
-  constructor(readonly limit: number) {
-    if (!Number.isSafeInteger(limit) || limit < 0) throw Error("Invalid role request budget")
+  // A finite limit is an explicit caller/owner policy, never a runtime default.
+  constructor(readonly limit = Infinity) {
+    if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 0)) throw Error("Invalid role request budget")
   }
 
   get requests() { return this.used }
@@ -43,8 +46,9 @@ export class RoleBudget {
 
   observe(id: string, cumulative: number) {
     if (!Number.isSafeInteger(cumulative) || cumulative < 0) throw Error("Invalid observed role token count")
-    this.tokens.set(id, Math.max(this.tokens.get(id) ?? 0, cumulative))
-    if (this.observedTokens > 128000) throw Error("Observed role token budget exceeded")
+    const previous = this.tokens.get(id) ?? 0
+    this.tokens.set(id, Math.max(previous, cumulative))
+    return cumulative > previous
   }
 }
 
@@ -197,14 +201,13 @@ export function beginRuntimeRun(run: RuntimeRun, operation: RuntimeOperation, re
   const budget = validateRuntimeBudget(run.budget)
   if (!Number.isSafeInteger(run.executionDepth) || run.executionDepth <= 0) throw new Error("Invalid runtime execution depth")
   if (run.executionDepth > budget.maxExecutionDepth) throw new Error("Runtime execution depth exceeds budget")
-  if (run.modelRequests >= budget.maxModelRequests) throw new Error("Runtime model-request budget exhausted")
+  if (budget.maxModelRequests === 0) throw new Error("Runtime is dry-run only")
   return trace({ ...run, state: "running", startedAt: now, modelRequests: run.modelRequests + 1 }, "dispatch", "Runtime execution began.")
 }
 
-export function assertRuntimeBudget(run: RuntimeRun, now = Date.now()): RuntimeRun {
-  if (run.state !== "running") return run
-  if (run.startedAt === undefined || now - run.startedAt <= run.budget.maxDurationMs) return run
-  return trace({ ...run, state: "blocked" }, "budget", "Runtime duration budget exhausted.")
+// Legacy duration/request hints are advisory; zero requests still means dry-run.
+export function assertRuntimeBudget(run: RuntimeRun, _now = Date.now()): RuntimeRun {
+  return run
 }
 
 export function cancelRuntimeRun(run: RuntimeRun, reason: string): RuntimeRun {

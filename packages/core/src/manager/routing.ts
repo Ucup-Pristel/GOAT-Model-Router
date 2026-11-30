@@ -1,5 +1,6 @@
 import type { ModelRef, RoutingDecision, TaskAnalysis, TaskComplexity, TaskContextNeed, TaskRisk, TaskSpecification } from "./contracts.js"
 import type { GoatConfig } from "../config.js"
+import { isProhibitionText } from "./validate.js"
 
 const capabilityTiers = ["L1", "L2", "L3"] as const
 
@@ -8,19 +9,50 @@ function assertCapabilityTier(value: unknown): asserts value is "L1" | "L2" | "L
 }
 
 const highRiskPattern = /\b(?:deploy(?:ment|ing|ed)?|publish(?:ing|ed)?|delete|security|credential|production|migration|database|auth|secret)\b/i
-export function highRiskTerm(text: string): string | undefined {
-  return highRiskPattern.exec(text)?.[0]
-}
-const contextTerms = ["repository", "codebase", "multiple files", "multi-file", "across the project", "project-wide"]
-const complexityMarkers = [" and ", " then ", " also ", " plus ", " integrate ", " refactor ", " architecture ", " design ", " plan ", " audit ", " test "]
+// "Conduct a security review of production" governs a report, not production.
+// Bound the noun phrase so an intervening action is never skipped.
+const reportObject = /^(?:conduct|perform|provide|produce|deliver|undertake|complete|prepare)\s+(?:(?:a|an|the|read-only|technical|independent|detailed|comprehensive|architectural|architecture|risk|security|production|data|sensitivity|compatibility)\s+)*(?:analysis|assessment|report|review|summary|inventory)\b/i
+const reportVerb = /^(?:describe|explain|identify|assess|evaluate|compare|outline|characterize|trace|map|classify|analy[sz](?:e|ing|ed)|investigat(?:e|ing|ed)|inspect(?:ing|ed)?|audit(?:ing|ed)?|review(?:ing|ed)?|research(?:ing|ed)?|read(?:ing)?|document(?:ing|ed)?|summariz(?:e|ing|ed)|translat(?:e|ing|ed)|plan(?:ning|ned)?)\b/i
 
+export function reportPrefix(clause:string) {
+  return reportVerb.exec(clause) ?? reportObject.exec(clause)
+}
+// Keep a coordinated prohibition together without hiding a new affirmative
+// clause such as "Do not deploy, run deploy script".
+export function normalizeRiskText(text: string): string {
+  return text.replace(/\b(do not|never|must not)\s+([a-z]+(?:,\s*[a-z]+)+),?\s+(?:or|and)\s+([a-z]+)\b/gi,
+    (_, prefix:string, list:string, last:string) => [...list.split(/,\s*/),last].map(verb => `${prefix} ${verb}`).join("; "))
+}
+
+export function highRiskTerm(text: string, context = text): string | undefined {
+  const discoveryOnly = /\b(?:discovery|analysis|read[- ]only)(?:\s+and\s+(?:discovery|analysis))?\s+only\b/i.test(context)
+  // Classification is advisory, never authority. Split affirmative follow-on
+  // actions before handling negation so "do not deploy; delete ..." still gates.
+  for (const raw of normalizeRiskText(text).split(/[,;!?\n:]+|\.(?=\s|$)|->|=>|\s+(?:and|then|also|but|however|yet)\s+|[+&]/i)) {
+    const clause = raw.trim().replace(/^(?:[-*]|\d+[)])\s+/, "").replace(/^please\s+/i, "")
+    if (isProhibitionText(clause)) continue
+    if (clause.split(/\s+/).every(word=>/^(?:production|sensitive|high-risk|security|data|architecture|systems?|risks?|of|the|and)$/i.test(word))) continue
+    // Noun-only topics/report artifacts are not execution requests. Do not
+    // require a known verb for other risk clauses: unfamiliar actions still gate.
+    const topic = /^(?:database|deployment)$|\b(?:discovery|workflow|skill|units|blockers|framework|step)$/i.test(clause)
+    if (topic && !/\b(?:deploy(?:ing|ed)?|publish(?:ing|ed)?|delet(?:e|ing|ed)|run(?:ning)?|execut(?:e|ing|ed)|perform|prepare|create|build|implement|migrat(?:e|ing|ed)|modif(?:y|ying|ied)|chang(?:e|ing|ed)|update|fix|refactor|remov(?:e|ing|ed)|read|inspect|access|retrieve|fetch|dump|extract|list|drop|truncate|wipe|destroy|erase|rotate|reset|grant|revoke|alter|exfiltrate|send|upload|expose|disable|enable|replace|overwrite)\b/i.test(clause)) continue
+    if (discoveryOnly && /^prepare\s+(?:(?:a|an|the|complete|backend|whole-app)\s+)*migration\b/i.test(clause) &&
+        !/\b(?:by|via|through|before|after|while|delet\w*|run\w*|execut\w*|migrat(?:e|ing|ed)|modif\w*|writ\w*|remov\w*|drop|wipe|destroy|access|kill)\b/i.test(clause)) continue
+    if (reportPrefix(clause) &&
+        !/\b(?:by|via|through|before|after|while)\b.*\b(?:delet\w*|deploy\w*|publish\w*|run\w*|execut\w*|modif\w*|access\w*|writ\w*|chang\w*|remov\w*)\b/i.test(clause) &&
+        !/\b(?:read|inspect|access|retrieve|fetch|dump|extract|list)\b.*\b(?:credentials?|secrets?|passwords?|tokens?)\b/i.test(clause)) continue
+    const term = highRiskPattern.exec(clause)?.[0]
+    if (term) return term
+  }
+}
+// Offline decision preview only. Native workspace execution supplies a model analysis.
 export function analyzeTask(input: {
   objective: string
   constraints?: readonly string[]
   acceptanceCriteria?: readonly string[]
   prohibitions?: readonly string[]
 }): TaskAnalysis {
-  const text = `${input.objective} ${(input.constraints ?? []).join(" ")} ${(input.acceptanceCriteria ?? []).join(" ")}`.toLowerCase()
+  const text = input.objective.toLowerCase()
   const reasons: string[] = []
   const uncertainty: string[] = ["Model capability metadata is unavailable; routing uses the configured tier policy."]
 
@@ -28,35 +60,18 @@ export function analyzeTask(input: {
   if (highRiskTerm(text)) {
     risk = "high"
     reasons.push("High-impact or sensitive terms are present.")
-  } else if (/\b(update|modify|change|write|edit|implement|fix)\b/.test(text)) {
+  } else if (text.split(/[.;\n]/).some(clause => /^(?:please\s+)?(?:update|modify|change|write|edit|implement|fix)\b/.test(clause.trim()))) {
     risk = "medium"
     reasons.push("The task changes existing behavior or files.")
   } else {
     reasons.push("No high-impact change terms were detected.")
   }
 
-  let contextNeed: TaskContextNeed = "minimal"
-  if (contextTerms.some((term) => text.includes(term)) || input.objective.length > 500) {
-    contextNeed = "extensive"
-    reasons.push("Broad repository or multi-file context is likely required.")
-  } else if (input.objective.length > 150 || (input.constraints?.length ?? 0) > 2) {
-    contextNeed = "standard"
-    reasons.push("Moderate context is required.")
-  } else {
-    reasons.push("The task appears locally scoped.")
-  }
-
-  let complexity: TaskComplexity = "simple"
-  const markerCount = complexityMarkers.reduce((count, marker) => count + (text.includes(marker) ? 1 : 0), 0)
-  if (input.objective.length > 600 || markerCount >= 3 || risk === "high" || contextNeed === "extensive") {
-    complexity = "complex"
-    reasons.push("Multiple steps, broad scope, or high impact indicate complex work.")
-  } else if (input.objective.length > 120 || markerCount >= 1 || risk === "medium" || contextNeed === "standard") {
-    complexity = "moderate"
-    reasons.push("The task has moderate scope or implementation steps.")
-  } else {
-    reasons.push("The task appears small and direct.")
-  }
+  const contextNeed: TaskContextNeed = "minimal"
+  // The preview has no semantic depth assessment. Risk still informs the
+  // fallback tier independently; workspace decisions use the Manager's depth.
+  const complexity: TaskComplexity = "simple"
+  uncertainty.push("Technical complexity has not been assessed by a Manager.")
 
   if (!(input.acceptanceCriteria?.length)) uncertainty.push("No explicit acceptance criteria were supplied.")
   if (!(input.constraints?.length)) uncertainty.push("No explicit execution constraints were supplied.")

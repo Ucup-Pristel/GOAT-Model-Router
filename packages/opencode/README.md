@@ -5,7 +5,7 @@ verify staged changes before writing them back. GOAT starts OFF.
 
 After beta publication, install globally with `opencode plugin add @goatmr/opencode@beta`.
 The matching core is installed automatically. In the
-OpenCode terminal, use `/goat router`, choose Standard in `/goat mode`, then
+OpenCode terminal, use `/goat router`, choose Standard or Resink in `/goat mode`, then
 `/goat on`. Inspect `/goat status`; use `/goat off` to return to native behavior.
 
 Activation, mode and model selections are shared across workspaces using the

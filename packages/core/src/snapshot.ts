@@ -5,6 +5,7 @@ export type ProjectFile = { path: string; source: string | null; role: "edit" | 
 export const digest = (text: string) => createHash("sha256").update(text).digest("hex")
 // Refusals made by the broker without reading or modifying file contents.
 export class ProjectFileRefusal extends Error {}
+export class AssignedFileAbsent extends ProjectFileRefusal {}
 
 // No filesystem capability is passed to a scheduled Worker. All reads and
 // writes are against this bounded change set; commit is synchronous.
@@ -15,13 +16,13 @@ export function projectSnapshot(files: ProjectFile[], t: ScheduledTask) {
   return { files: scoped,
     async read(path?: string) {
       const f = scoped.find(f => f.path === path)
-      if (!f) throw Error("Outside assigned files")
+      if (!f) throw new ProjectFileRefusal("Outside assigned files")
       const value = staged.get(f.path) ?? f.source
-      if (value === null) throw new ProjectFileRefusal("Assigned new file does not exist yet")
+      if (value === null) throw new AssignedFileAbsent("Assigned new file does not exist yet")
       return value
     },
     async replace(source: string, path?: string) {
-      if (!path || !t.write.includes(path) || Buffer.byteLength(source) > 16384) throw Error("Outside assigned writes")
+      if (!path || !t.write.includes(path)) throw new ProjectFileRefusal("Outside assigned writes")
       staged.set(path, source)
     },
     commit(requireChange: boolean) {

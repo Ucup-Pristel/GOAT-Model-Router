@@ -164,8 +164,8 @@ export function planResinkDetailed(
 ): ResinkPlanDetails {
   const preserved = userPlan ? userPlanObjectives(intent, userPlan) : []
   const listed = preserved.length > 0 ? [] : managerSteps ?? explicitListObjectives(intent.instruction)
-  const actionable = listed.map(actionableObjective).filter((item): item is string => Boolean(item))
-  const findings: ScopeFinding[] = listed
+  const actionable = managerSteps && !preserved.length ? [...managerSteps] : listed.map(actionableObjective).filter((item): item is string => Boolean(item))
+  const findings: ScopeFinding[] = (managerSteps ? [] : listed)
     .filter(isFindingWorthySkippedItem)
     .filter((item) => actionableObjective(item) === null)
     .map((item) => ({
@@ -174,7 +174,7 @@ export function planResinkDetailed(
       message: `Explicit list item ${JSON.stringify(item)} was treated as a heading or non-actionable context and was not converted into a task.`,
       evidence: item,
     }))
-  const proseLines = listed.length > 0 ? actionableProseLines(nonListProse(intent.instruction)) : []
+  const proseLines = !managerSteps && listed.length > 0 ? actionableProseLines(nonListProse(intent.instruction)) : []
   if (listed.length > 0 && actionable.length === 0 && proseLines.length === 0) {
     return {
       plan: null,

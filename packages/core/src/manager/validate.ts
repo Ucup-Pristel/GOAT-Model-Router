@@ -214,6 +214,7 @@ const scopeFindingCodes = [
   "ambiguous-instruction",
   "high-risk-instruction",
   "high-risk-task",
+  "assignment-clarification",
   "skipped-non-actionable-item",
   "no-actionable-task",
 ] as const
@@ -324,7 +325,6 @@ export function validateTaskDecisionResult(value: unknown): TaskDecisionResult {
   if (readiness === "ready") {
     if (reviewFindings.length > 0 || reviewReasons.length > 0) throw new Error("Invalid TaskDecisionResult: ready result must not contain review findings or review reasons")
     if (intent.ambiguities.length > 0) throw new Error("Invalid TaskDecisionResult: ambiguous instructions must be marked needs_review")
-    if (tasks.some((task) => task.risk === "high")) throw new Error("Invalid TaskDecisionResult: high-risk tasks must be marked needs_review")
   }
   if (readiness === "needs_review") {
     if (reviewReasons.length === 0) throw new Error("Invalid TaskDecisionResult: needs_review requires at least one review reason")

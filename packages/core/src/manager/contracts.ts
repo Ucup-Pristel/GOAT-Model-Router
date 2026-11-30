@@ -103,6 +103,7 @@ export type ScopeFindingCode =
   | "ambiguous-instruction"
   | "high-risk-instruction"
   | "high-risk-task"
+  | "assignment-clarification"
   | "skipped-non-actionable-item"
   | "no-actionable-task"
 

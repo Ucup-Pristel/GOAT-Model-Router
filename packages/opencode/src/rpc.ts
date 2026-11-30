@@ -5,7 +5,7 @@ export const Goat = Rpc.define({
   methods: {
     dispatchText: {
       input: { type: "object", properties: {
-        sessionID: { type: "string" }, capability: { type: "string" }, instruction: { type: "string", maxLength: 2048 },
+        sessionID: { type: "string" }, capability: { type: "string" }, instruction: { type: "string" },
         tier: { enum: ["L1", "L2", "L3"] },
       }, required: ["sessionID", "capability", "instruction"], additionalProperties: false },
       output: { type: "object", properties: { status: { type: "string" }, reason: { type: "string" } }, required: ["status", "reason"] },

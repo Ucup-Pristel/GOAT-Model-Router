@@ -3,7 +3,9 @@ import {link,mkdir,mkdtemp,open,readFile,rm,symlink,writeFile} from "node:fs/pro
 import {tmpdir} from "node:os"
 import {join} from "node:path"
 import test, {type TestContext} from "node:test"
-import {applyWorkspace,readSnapshot,workspacePlan} from "../src/workspace.js"
+import {applyWorkspace,readSnapshot} from "../src/workspace.js"
+import {scopeFixture as workspacePlan} from "./plan-fixture.js"
+import {getHeapStatistics} from "node:v8"
 import {digest} from "@goatmr/core"
 
 test("workspace assignments do not depend on prompt syntax, extensions, or number of files", () => {
@@ -16,12 +18,12 @@ test("workspace assignments do not depend on prompt syntax, extensions, or numbe
 
 test("Standard multi-task scopes preserve original objectives, validate dependencies and protect tests", () => {
   const tasks = [{objective:"Fix totals",read:[],write:["totals.js"]},
-    {objective:"update the UI",read:["totals.js"],write:["view.js"]}]
+    {objective:"update the UI",read:["totals.js"],write:["view.js"],dependsOn:["task-1"]}]
   const plan = () => workspacePlan("/demo","Fix totals then update the UI.",{tasks,tests:["test_view.py"]},1)
   assert.deepEqual(plan().schedule?.tasks[1].dependsOn,["task-1"])
-  assert.throws(() => workspacePlan("/demo","Fix totals.",{tasks,tests:[]},1),/OriginalIntent/)
-  assert.throws(() => workspacePlan("/demo","Independently: Fix totals and update the UI.",{tasks:[tasks[0],{...tasks[1],dependsOn:[],independence:"Independently"}],tests:[]},1),/conflict/)
-  assert.deepEqual(workspacePlan("/demo","Fix totals then update the UI.",{tasks:[tasks[0],{...tasks[1],dependsOn:[]}],tests:[]},1).schedule?.tasks[1].dependsOn,["task-1"])
+  assert.throws(() => workspacePlan("/demo","Fix totals.",{tasks,tests:[]},1),/Owner quote/)
+  assert.throws(() => workspacePlan("/demo","Fix totals then update the UI.",{tasks:[tasks[0],{...tasks[1],dependsOn:[]}],tests:[]},1),/conflict/)
+  assert.deepEqual(workspacePlan("/demo","Fix totals and update the UI.",{tasks:[tasks[0],{...tasks[1],read:[],dependsOn:[]}],tests:[]},1).schedule?.tasks[1].dependsOn,[])
   tasks[0].write = ["test_view.py"]
   assert.throws(plan,/protected/)
 })
@@ -43,17 +45,52 @@ test("workspace snapshot rejects traversal, links, secrets and cancelled reads",
   await assert.rejects(read("new.js"),{name:"AbortError"})
 })
 
+test("snapshot reads reject oversized allocation before reading and share aggregate memory headroom",async t => {
+  const root = await mkdtemp(join(tmpdir(),"goat-memory-"))
+  t.after(() => rm(root,{recursive:true,force:true}))
+  const signal = new AbortController().signal
+  const sparse = await open(join(root,"oversized.txt"),"wx")
+  await sparse.truncate(getHeapStatistics().heap_size_limit)
+  await sparse.close()
+  await assert.rejects(readSnapshot(root,"oversized.txt",signal),/host memory budget/)
+  await writeFile(join(root,"a.txt"),"a".repeat(10))
+  await writeFile(join(root,"b.txt"),"b".repeat(6))
+  const memory = {remaining:15}
+  assert.equal(await readSnapshot(root,"a.txt",signal,undefined,memory),"a".repeat(10))
+  assert.equal(memory.remaining,5)
+  await assert.rejects(readSnapshot(root,"b.txt",signal,undefined,memory),/host memory budget/)
+  assert.equal(memory.remaining,5)
+  // Ranged reads preserve line semantics without allocating an array per line.
+  await writeFile(join(root,"lines.txt"),"one\ntwo\nthree\n")
+  assert.equal(await readSnapshot(root,"lines.txt",signal,{offset:2,limit:2}),"two\nthree")
+  assert.equal(await readSnapshot(root,"lines.txt",signal,{offset:10,limit:2000}),"")
+})
+
 test("workspace proposal errors name the invalid field before dispatch", () => {
   const task = {read:[],write:["src/calc.py"]}
   const plan = (overrides:Partial<typeof task> & {dependsOn?:string[]}, tests:string[] = []) =>
     workspacePlan("/demo","Fix the calculator.",{tasks:[{...task,...overrides}],tests},1)
   assert.throws(() => plan({read:undefined}),/tasks\[0\]\.read: expected an array/)
-  assert.throws(() => plan({write:[]}),/tasks\[0\]\.write: specify at least one/)
-  assert.throws(() => plan({dependsOn:["task-1"]}),/tasks\[0\]\.dependsOn.*task-1.*use \[\]/)
+  assert.equal(plan({write:[]}).verification?.profile,"analysis")
+  assert.throws(() => plan({dependsOn:["task-1"]}),/cycle/)
   assert.throws(() => plan({},["../test_calc.py"]),/tests\[0\].*\.\.\/test_calc.py/)
   assert.throws(() => plan({write:["tests/custom.py"]},["tests/custom.py"]),/tasks\[0\]\.write: tests\/custom.py is a protected test/)
   const [suite] = plan({},["tests/test_calc.py"]).files.filter(f => f.role === "test")
   assert.equal(suite.path,"tests/test_calc.py")
+})
+
+test("analysis accepts auth source and optional test evidence, but never writes or commands", () => {
+  const proposal = {tasks:[{read:["backend/routes/auth.js","backend/middleware/auth.ts","test/auth.test.js"],write:[]}]}
+  const plan = workspacePlan("/demo","Inspect backend authentication.",proposal,1)
+  assert.equal(plan.verification?.profile,"analysis")
+  assert.deepEqual(plan.schedule!.tasks[0].suites,[])
+  const withTests = workspacePlan("/demo",plan.instruction,{...proposal,tests:["test/auth.test.js"]},1)
+  assert.deepEqual(withTests.schedule!.tasks[0].suites,[])
+  for (const path of ["auth.json","tokens.json","credentials.json","secrets.txt","id_rsa","private.key"]) {
+    assert.throws(() => workspacePlan("/demo",plan.instruction,{tasks:[{read:[path],write:[]}]},1),/unsafe path/)
+  }
+  assert.throws(() => workspacePlan("/demo",plan.instruction,{...proposal,verification:{profile:"analysis",command:["npm","test"]}},1),/does not accept commands/)
+  assert.throws(() => workspacePlan("/demo",plan.instruction,{tasks:[{read:[],write:["server.js"]}],verification:{profile:"analysis"}},1),/zero write/)
 })
 
 async function writebackFixture(t:TestContext) {

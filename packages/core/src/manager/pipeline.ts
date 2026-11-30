@@ -42,7 +42,7 @@ function unique(items: readonly string[]): string[] {
 }
 
 function findingKey(finding: ScopeFinding): string {
-  return `${finding.code}\u0000${finding.evidence}`
+  return `${finding.code}\u0000${finding.taskId ?? ""}\u0000${finding.evidence}`
 }
 
 function normalizeTask(intent: OriginalIntent, task: TaskSpecification, extraCriteria: readonly string[]): TaskSpecification {
@@ -70,7 +70,8 @@ export type TaskDecisionRequest = {
   readonly reasoner?: ManagerReasoner
   readonly intentId?: string
   readonly tier?: CapabilityTier
-  readonly assignments?: readonly { objective: string; tier?: CapabilityTier; criteria: readonly string[]; dependsOn: readonly string[] }[]
+  readonly assignments?: readonly { objective: string; tier?: CapabilityTier; criteria: readonly string[]; dependsOn: readonly string[];
+    constraints?: readonly string[]; deliverables?: readonly string[]; clarification?: string }[]
 }
 
 function verificationFor(task: TaskSpecification, intent: OriginalIntent): VerificationRequirements {
@@ -149,8 +150,8 @@ export async function decideTask(request: TaskDecisionRequest): Promise<TaskDeci
     tasks = planStandard(intent, request.userPlan ?? intent.userPlan).tasks
   } else {
     const steps = !intent.userPlan?.length ? await request.reasoner?.planSteps?.(intent) : undefined
-    if (steps && (!Array.isArray(steps) || !steps.length || steps.length > 4 ||
-      steps.some(s => typeof s !== "string" || !s.trim() || s.length > 512))) throw Error("Invalid Manager plan")
+    if (steps && (!Array.isArray(steps) || !steps.length ||
+      steps.some(s => typeof s !== "string" || !s.trim()))) throw Error("Invalid Manager plan")
     const detailed = planResinkDetailed(intent, request.userPlan ?? intent.userPlan, steps)
     plan = detailed.plan
     planningFindings.push(...detailed.findings)
@@ -184,9 +185,11 @@ export async function decideTask(request: TaskDecisionRequest): Promise<TaskDeci
   if (request.assignments) {
     const assignments = request.assignments
     if (tasks.length !== assignments.length || tasks.some((t,i) => t.objective !== assignments[i].objective)) {
-      throw Error("Planned objectives do not match signed scopes")
+      throw Error("Planned objectives do not match assignment scopes")
     }
     tasks = tasks.map((t,i) => validateTaskSpecification({ ...t, tier: assignments[i].tier ?? t.tier,
+      executionConstraints: unique([...t.executionConstraints,...(assignments[i].constraints ?? [])]),
+      deliverables: assignments[i].deliverables ?? t.deliverables,
       acceptanceCriteria: unique([...t.acceptanceCriteria, ...assignments[i].criteria]) }))
   }
   const extraCriteria = plan?.acceptanceCriteria ?? []
@@ -195,7 +198,7 @@ export async function decideTask(request: TaskDecisionRequest): Promise<TaskDeci
     plan = validateTaskPlan({
       ...plan,
       ...(request.assignments && { dependencies: request.assignments.flatMap((t,i) =>
-        t.dependsOn.map(from => ({ from, to: tasks[i].id, reason: "signed Owner dependency" }))) }),
+        t.dependsOn.map(from => ({ from, to: tasks[i].id, reason: "validated plan dependency" }))) }),
       tasks,
       acceptanceCriteria: unique([...plan.acceptanceCriteria, ...intent.acceptanceCriteria]),
     })
@@ -206,8 +209,11 @@ export async function decideTask(request: TaskDecisionRequest): Promise<TaskDeci
     ...collectInstructionFindings(intent),
   ]
   const seenFindings = new Set(scopeFindings.map(findingKey))
-  for (const task of tasks) {
+  for (const [index, task] of tasks.entries()) {
     assertTaskPreservesIntent(intent, task)
+    const issue = request.assignments?.[index].clarification
+    if (issue) scopeFindings.push({code:"assignment-clarification",severity:"review",taskId:task.id,
+      message:issue,evidence:issue})
     for (const finding of collectScopeFindings(task)) {
       if (seenFindings.has(findingKey(finding))) continue
       seenFindings.add(findingKey(finding))
@@ -218,10 +224,12 @@ export async function decideTask(request: TaskDecisionRequest): Promise<TaskDeci
   const decisions: RoutingDecision[] = []
   const prompts: WorkerPrompt[] = []
   const verification: VerificationRequirements[] = []
-  for (const task of tasks) {
+  const evaluatedTasks: TaskSpecification[] = []
+  for (let task of tasks) {
     let analysis: TaskAnalysis
     if (request.reasoner?.analyzeTask) {
       const supplied = validateTaskAnalysis(await request.reasoner.analyzeTask(task, intent))
+      task = validateTaskSpecification({...task, complexity:supplied.complexity, risk:supplied.risk, contextNeed:supplied.contextNeed})
       analysis = {
         ...supplied,
         reasons: supplied.reasons.length > 0 ? supplied.reasons : ["Manager reasoner supplied no rationale."],
@@ -239,6 +247,7 @@ export async function decideTask(request: TaskDecisionRequest): Promise<TaskDeci
         prohibitions: task.prohibitions,
       })
     }
+    evaluatedTasks.push(task)
     scopeFindings.push(...collectRiskFindings({ id: task.id, risk: analysis.risk }))
     const routed = routeTask(task, request.config, request.availableModels, analysis)
     const decision: RoutingDecision = {
@@ -259,8 +268,8 @@ export async function decideTask(request: TaskDecisionRequest): Promise<TaskDeci
   return validateTaskDecisionResult({
     status: "planned",
     intent,
-    tasks,
-    plan,
+    tasks: evaluatedTasks,
+    plan: plan && {...plan,tasks:evaluatedTasks},
     decisions,
     prompts,
     verification,

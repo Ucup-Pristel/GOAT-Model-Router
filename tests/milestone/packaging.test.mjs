@@ -35,7 +35,7 @@ test("native package install, cross-workspace scope, update and uninstall", { ti
   const env = host.env
   const run = async (binary, args, cwd = root) => (await exec(binary, args, { cwd, env, timeout: 20000 })).stdout
   await writeFile(join(env.HOME, ".npmrc"), `registry=${url}\n`)
-  const { version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url)))
+  const version = process.env.GOAT_TEST_CANDIDATE_VERSION ?? JSON.parse(await readFile(new URL("../../package.json", import.meta.url))).version
   for (const part of ["core", "opencode"]) {
     const name = `@goatmr/${part}`
     const versions = {}
@@ -45,7 +45,8 @@ test("native package install, cross-workspace scope, update and uninstall", { ti
       const filename = `goatmr-${part}-${revision}.tgz`
       const archive = join(root, filename)
       if (revision === version) {
-        await writeFile(archive, await readFile(new URL(`../../dist/${filename}`, import.meta.url)))
+        await writeFile(archive, await readFile(process.env.GOAT_TEST_CANDIDATE_DIR ?
+          join(process.env.GOAT_TEST_CANDIDATE_DIR,filename) : new URL(`../../dist/${filename}`, import.meta.url)))
         await run("tar", ["-xzf", archive, "-C", dir, "--strip-components=1"])
         for (const file of ["LICENSE", "NOTICE"]) {
           assert.deepEqual(await readFile(join(dir, file)), await readFile(new URL(`../../${file}`, import.meta.url)))

@@ -8,7 +8,7 @@ const models = { l1: ref("junior"), l2: ref("middle"), l3: ref("senior"), audito
 
 // Only host operations are simulated: scoped edits, measured checks, and an
 // independent reviewer that sees the audit packet but has no file capability.
-async function fixture(tiers: CapabilityTier[], defect = false, maxRequests = 48) {
+async function fixture(tiers: CapabilityTier[], defect = false, maxRequests?: number) {
   const files: ProjectFile[] = tiers.map((_, i) => ({ path: `file-${i}`, role: "edit", source: null }))
   files.push({ path: "check", role: "test", source: "expect correct" })
   const tasks: ScheduledTask[] = tiers.map((tier, i) => ({
@@ -83,6 +83,15 @@ test("same-tier Workers overlap; a mixed-tier dependent waits for the integrated
   assert.deepEqual(f.inputs, ["correct"])
 })
 
+test("more than four authorized tasks queue under bounded concurrency and reach independent audit",async () => {
+  const f = await fixture(["L1","L1","L1","L1","L1","L1"])
+  assert.equal(await f.run(),"accepted")
+  assert.equal(f.calls.length,6)
+  assert.equal(f.peak(),2)
+  assert.deepEqual(f.audits,["reviewer"])
+  assert.equal(f.options.budget.requests,7)
+})
+
 test("reproduced finding reruns only its Worker and descendant, each one tier higher", async () => {
   const f = await fixture(["L1", "L1", "L2"], true)
   assert.equal(await f.run(), "accepted")
@@ -92,7 +101,7 @@ test("reproduced finding reruns only its Worker and descendant, each one tier hi
   assert.equal(f.options.budget.requests, 7)
 })
 
-test("concurrent Workers, follow-up requests and Auditor share one hard limit", async () => {
+test("concurrent Workers and follow-ups respect an explicit owner request limit", async () => {
   const f = await fixture(["L1", "L1"], false, 3)
   const worker = f.host.runWorker
   f.host.runWorker = async turn => {

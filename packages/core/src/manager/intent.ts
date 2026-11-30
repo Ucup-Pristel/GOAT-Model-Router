@@ -36,7 +36,6 @@ export function createIntent(input: {
   const userPlan = input.userPlan === undefined || input.userPlan === null ? null : input.userPlan.map((item) => item.trim())
   if (!input.outcome && acceptanceCriteria.length === 0) ambiguities.push("Requested outcome was not explicitly stated; derived from the original instruction.")
   if (acceptanceCriteria.length === 0) ambiguities.push("No explicit acceptance criteria were supplied.")
-  if (input.instruction.trim().length < 24) ambiguities.push("The instruction is very short; confirm scope before execution.")
   const identity = {
     instruction: input.instruction,
     outcome: input.outcome?.trim() || input.instruction,
