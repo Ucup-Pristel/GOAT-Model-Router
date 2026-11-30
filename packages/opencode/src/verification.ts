@@ -36,7 +36,7 @@ export function selectVerification(writes: string[], tests: string[], requested?
 }
 
 export function validateCommand(profile: string, command?: string[]): asserts command is string[] {
-  if (!Array.isArray(command) || !command.length || command.length > 32 ||
+  if (!Array.isArray(command) || !command.length ||
       command.some(s => typeof s !== "string" || !s.length || s.length > 512 || /[\0\r\n]/.test(s))) throw Error("Invalid verification command")
   const [program,...args] = command
   const allowed = profile === "node" ? ["node","npm"] : profile === "typescript" ? ["tsc","npm"] : profile === "rust" ? ["cargo"] : []
@@ -76,15 +76,17 @@ export function verificationCommand(profile: Verification, files: readonly Proje
 export function validateTerminal(command: string[]) {
   const [program,...args] = command
   const files = program === "wc" && args[0] === "-l" ? args.slice(1) : args
-  if (!["cat","wc"].includes(program) || !files.length || files.length > 16 ||
+  if (!["cat","wc"].includes(program) || !files.length ||
       files.some(p => !/^[\w-][\w./-]*$/.test(p) || p.includes(".."))) throw Error("Unsupported scoped terminal command")
 }
 
 // No shell, inherited environment, home, original checkout or network. bwrap
 // must establish all namespaces; failure never falls back to a host process.
-export async function isolatedCommand(command: string[], cwd: string, signal: AbortSignal) {
+export async function isolatedCommand(command: string[], cwd: string, signal: AbortSignal, shell = false) {
   const program = command[0]
-  if (program === "cat" || program === "wc") validateTerminal(command)
+  if (shell) {
+    if (program !== "sh" || command.length !== 3 || command[1] !== "-c" || command[2].includes("\0")) throw Error("Invalid scoped shell")
+  } else if (program === "cat" || program === "wc") validateTerminal(command)
   else validateCommand(program === "cargo" ? "rust" : program === "tsc" ? "typescript" : "node",command)
   let executable = `/usr/bin/${program}`
   const argv = command.slice(1)

@@ -4,8 +4,8 @@ A passing test suite is evidence about the staged files. It does not by itself m
 
 ## From prompt to receipt
 
-1. The Manager can use native `glob` and `read` to discover implementation files and tests. Discovery checks `goat_discover` and host tool permissions: at most 24 distinct operations and 28 Manager requests within the existing six-minute admission deadline. Identical calls are rejected, including successful reads already in context.
-2. GOAT checks the proposed inputs, write targets, protected suites and [task dependencies](orchestration.md#schedule-and-file-scope). Assignment snapshots are limited to 128 files, 16 KiB per file and 256 KiB in total. Discovery alone supports `read` with a 1-based `offset` and `limit` ≤200 lines on files up to 1 MiB; returned content remains ≤16 KiB. Checked snapshots are returned instead of reopening the live path.
+1. The Manager can use native `glob` and `read` to discover implementation files and tests. Discovery checks `goat_discover` and host tool permissions, without GOAT request-count or total-time ceilings. Identical calls are rejected, including successful reads already in context.
+2. GOAT checks the proposed inputs, write targets, protected suites and [task dependencies](orchestration.md#schedule-and-file-scope). Snapshot admission uses available host-memory headroom rather than fixed file-count or source-byte quotas. Scoped reads support 1-based offsets and limits. Checked snapshots are returned instead of reopening the live path. Native OpenCode/provider context and output limits still apply.
 3. Review the `goat_workspace` permission: it identifies files, model destinations and the proposed work. OpenCode can prompt or use an applicable permission rule. Neither the Manager nor a Worker can widen the approved scope.
 4. The selected protected checks run against the Workers' combined edits in staging. An Auditor using a model distinct from every Worker reviews the evidence against the original requirements. Unsupported verification cannot authorize write-back.
 5. After verification, `goat_apply` checks permission for the specific outputs. GOAT compares staging with the verified result and rechecks the checkout. A denied apply or a conflicting user edit can prevent a write even when all tests passed.
@@ -54,7 +54,7 @@ Recognized embedded test definitions conservatively protect their entire source 
 
 ## Read-only execution
 
-Submit `tasks: [{read: ["backend/server.js"], write: []}], tests: []`. The original instruction is preserved. Workers inspect assigned snapshots and return findings directly. The Auditor receives original inputs and recorded tool evidence, with separate read-only grants. Normal analysis uses no disk staging. Authorized terminal inspection uses a temporary, read-only per-role snapshot that is removed afterward.
+Ask for findings in a plain Build prompt. The Manager submits an assignment for each planned objective with semantic routing, scoped `read` paths and `write: []`. The original instruction is preserved. Workers inspect assigned snapshots and return findings directly. The Auditor receives original inputs and recorded tool evidence, with separate read-only access. Analysis uses no checkout staging. Authorized terminal inspection uses a temporary, read-only per-role snapshot that is removed afterward.
 
 Success returns `reason: "analysis_accepted"`, `verification: "not_applicable"`, `checksPassed: false`, and `application.status: "not_applied"`. `output` contains the findings. This does not claim verified code changes.
 

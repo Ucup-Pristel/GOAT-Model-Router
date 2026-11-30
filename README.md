@@ -4,16 +4,16 @@
 
 GOAT lets one OpenCode Build session delegate scoped analysis or implementation to capability-tier Workers and ask an independent Auditor to check the evidence. Verified edits require protected checks and permission **before changing your checkout**; read-only findings return without a write gate. GOAT starts **OFF**.
 
-This development branch includes the unreleased [runtime compatibility patch](docs/runtime-compatibility-patch.md). The published baseline remains `0.1.0-beta.1`.
+This development branch includes the unreleased [Runtime Patch V5 candidate](docs/runtime-patch-v5.md).
 
 ```text
 Your prompt in OpenCode Build
             │
             ▼
-  Manager: original intent + proposed file scope
+  Manager: preserve or generate plan → select tiers + file scope
             │ OpenCode permissions
             ▼
-  Portable core: route → schedule ready Workers (L1 / L2 / L3)
+  Portable core: validate → schedule ready Workers (L1 / L2 / L3)
             │                    │ scoped edits in staging
             ▼                    ▼
   Protected tests ──────► independent Auditor
@@ -40,7 +40,7 @@ Choose one installation scope. For a project without a `plugins` field, add it a
 1. Open a trusted Linux workspace in the **OpenCode terminal UI**. Choose **Build** and a tool-capable model from your existing provider connection.
 2. Run `/goat status`. With fresh plugin storage it shows `Enabled: false`, `Mode: standard`, Manager inherited, other roles unconfigured.
 3. Open `/goat router`. Keep **Inherit current session model** or select a Manager. Select L1, L2, L3 and an Auditor different from every Worker. The picker saves after the last selection; cancelling leaves the previous assignments in place.
-4. Choose **Standard** in `/goat mode`, then `/goat on`. Send a plain prompt. Review the proposed files, tests, model destinations and permissions before approving.
+4. Choose **Standard** or **Resink** in `/goat mode`, then `/goat on`. Send a plain prompt. Review the proposed files, tests, model destinations and permissions before approving.
 5. Inspect the `goat_verify_text` tool receipt, then `/goat off` when finished.
 
 ### Five commands
@@ -57,7 +57,7 @@ Choose one installation scope. For a project without a `plugins` field, add it a
 
 ## Modes, roles and parallel work
 
-**Standard** keeps the user's ordered plan, or starts from one objective. It does not invent a list of implementation steps. **Resink** allows the Manager to propose steps when no user plan exists; a supplied plan takes priority. Resink is supported by the decision layer and the existing provisioned project profile. Ordinary workspace execution requires Standard.
+**Standard** preserves the Owner’s explicit subtasks. **Resink** uses the configured Manager to generate an actionable plan from an objective. Both modes use the same native execution and audit path.
 
 The core preserves `OriginalIntent` (the exact instruction, constraints and acceptance criteria). Tiers describe **capability**, not professions or permissions:
 
@@ -69,7 +69,7 @@ The core preserves `OriginalIntent` (the exact instruction, constraints and acce
 | L3 | Strong reasoning and complex implementation, including bounded escalation. |
 | Auditor | Strong independent verification and critical reasoning; evaluates test evidence rather than trusting a Worker report. |
 
-If your prompt contains multiple objectives, state which may run independently; otherwise Standard preserves their order. See [orchestration](docs/orchestration.md) for task limits, file conflicts and rework.
+State any required ordering. Independent assignments can overlap when their scopes are compatible. See [orchestration](docs/orchestration.md) for dependencies, file conflicts and rework.
 
 ### Example model assignments
 
@@ -93,7 +93,7 @@ Look for `checksPassed: true`, `reason: verified_applied`, and `application.appl
 
 - **Distribution target tested:** native OpenCode **2.4.2** on Linux x86-64, including the terminal in VSCodium. No GUI command registration. See [compatibility](docs/compatibility.md) for earlier adapter regression coverage on 2.3.2 and 2.4.1.
 - **Workspace profiles:** protected Python unittest, isolated Node/TypeScript/Rust checks, documentation/JSON inspection, and audited read-only analysis. Command checks require Linux bubblewrap, a resource-controlled systemd user scope and installed toolchains; Python retains its Landlock/seccomp sandbox. See [verification](docs/verification.md) for exact supported commands and evidence semantics. Unsupported verification cannot authorize write-back.
-- **Native tools/MCP:** snapshot-scoped discovery, protected editing, and exact operator-approved external read grants. MCP servers need independently enforced scope; GOAT cannot sandbox an arbitrary remote service. See [compatibility](docs/compatibility.md#native-tools-and-mcp).
+- **Native tools/MCP:** dynamic discovery, inherited native permissions, snapshot-scoped access and exact-call effect review. MCP servers need independently enforced scope; GOAT cannot sandbox an arbitrary remote service. See [compatibility](docs/compatibility.md#native-tools-and-mcp).
 - Install only trusted plugins in trusted workspaces. A server plugin runs with your user's access. Approved content goes to the selected providers. File limits, restricted tools and secret-pattern checks do not detect every sensitive value. Natural-language scope findings are advisory.
 - Verification is evidence for the assigned tests, not a guarantee about every behavior. The Linux write helper rechecks scope and file contents; a multi-file change is not atomic. Unsupported filesystems, changed inputs, cancellation or denied permissions can leave staged or partially applied work. Inspect the receipt; GOAT does not roll back over another editor's changes.
 
@@ -103,7 +103,7 @@ Look for `checksPassed: true`, `reason: verified_applied`, and `application.appl
 |---|---|
 | No `/goat` | Use the OpenCode TUI. Check `opencode plugin list` or the configured local package directory, and the server log for the exact `err_…` reference. For Flatpak use `$XDG_DATA_HOME/opencode/log/opencode.log` from that terminal. A server-only client has no TUI slash menu. |
 | `Export named 'digest' not found` during development | Rebuild/install **both** packages with `npm run pack:candidate`. The development config points to this installed pair. A long-lived loader can retain unwatched workspace dependencies. If a fresh `opencode --standalone` loads the pair but the shared service is stale, restart that service when idle. No cache or database deletion is required. |
-| HTTP error or unavailable model | Check `/goat status`, the host log reference and the active Build provider. Choose enabled, tool-capable Manager/Workers and a different Auditor in `/goat router`. Use a plain top-level Build prompt in Standard. `/goat off` restores ordinary prompting. |
+| HTTP error or unavailable model | Check `/goat status`, the host log reference and the active Build provider. Choose enabled, tool-capable Manager/Workers and a different Auditor in `/goat router`. Use a plain top-level Build prompt. `/goat off` restores ordinary prompting. |
 | No verified result | Check the actual tool receipt. A Manager reply without the GOAT tool is not a verification. Check the proposed scope, permission decision, supported suite and host prerequisites. `unsupported` means checkout write-back was not verified. |
 | Checks passed but the file is unchanged | Check `application.status` and `detail`. A denied apply or conflicting edit can prevent a write after tests passed. |
 

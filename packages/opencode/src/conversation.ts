@@ -18,14 +18,14 @@ export async function installConversation(ctx: Plugin.Context, project: string, 
   authorize?: (instruction: string) => Promise<void>) {
   const config = async () => validateConfig(await ctx.storage.get("config"))
   const permits = new Map<string, { id: string; text: string; wire?: string | null }>()
-  let projectTurn: { sessionID: string; messageID: string; requests: number; deadline: AbortSignal } | undefined
+  let projectTurn: { sessionID: string; messageID: string; requests: number } | undefined
   if (authorize) await ctx.session.hook("title", async e => {
     if ((await config()).enabled && (await ctx.session.get({ sessionID: e.sessionID })).agent === "build") e.result = "GOAT project"
   })
   await ctx.tool.transform(editor => editor.add({
     name: tool, description: "Run GOAT verification for this user message." + (authorize ? " Optional ordered steps in Resink only." : " Takes no arguments."),
     options: { codemode: false, permission: tool },
-    input: { type: "object", properties: authorize ? { steps: { type: "array", minItems: 1, maxItems: 4, items: { type: "string", maxLength: 512 } } } : {}, additionalProperties: false },
+    input: { type: "object", properties: authorize ? { steps: { type: "array", minItems: 1, items: { type: "string" } } } : {}, additionalProperties: false },
     async execute(_input, call) {
       const permit = permits.get(call.sessionID)
       permits.delete(call.sessionID)
@@ -90,11 +90,11 @@ export async function installConversation(ctx: Plugin.Context, project: string, 
       if (authorize) {
         await authorize(user.text)
         if (projectTurn && (projectTurn.sessionID !== sessionID || projectTurn.messageID !== user.id)) throw Error("Project grant already bound")
-        projectTurn ??= { sessionID, messageID: user.id, requests: 0, deadline: AbortSignal.timeout(360000) }
+        projectTurn ??= { sessionID, messageID: user.id, requests: 0 }
       }
       permits.set(sessionID, { id: user.id, text: user.text })
       if (!endpoint) await ctx.storage.set("lastCodingTurn", { sessionID, messageID: user.id, status: "unverified", reason: "no GOAT receipt yet" })
-      const args = authorize && (await config()).mode === "resink" ? "with an ordered steps array of up to four scoped objectives derived only from the user's intent" : "with {}"
+      const args = authorize && (await config()).mode === "resink" ? "with an ordered steps array of scoped objectives derived only from the user's intent" : "with {}"
       e.system.push({ type: "text", text: `You are the GOAT Manager. Call ${tool} once, ${args}, for this user turn. Do not answer before verification.` })
     } else {
       delete e.tools[tool]
@@ -104,8 +104,8 @@ export async function installConversation(ctx: Plugin.Context, project: string, 
   await ctx.session.hook("http.request", async e => {
     if (e.agent !== "build" || !(await config()).enabled) return
     if (authorize) {
-      if (e.kind !== "primary" || projectTurn?.sessionID !== e.sessionID || ++projectTurn.requests > 2) throw Error("Outside authorized Manager requests")
-      e.request = new Request(e.request, { signal: AbortSignal.any([e.request.signal, projectTurn.deadline]) })
+      if (!["primary","compaction"].includes(e.kind) || projectTurn?.sessionID !== e.sessionID) throw Error("Outside authorized Manager requests")
+      projectTurn.requests++
     }
     if (e.kind !== "primary") return
     if (!endpoint) {

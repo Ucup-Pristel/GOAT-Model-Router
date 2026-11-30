@@ -5,11 +5,13 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { decideTask, defaults } from "@goatmr/core"
 import { provisionAnalysis, provisionProject } from "../src/project.js"
-import { workspacePlan, readSnapshot, installWorkspace } from "../src/workspace.js"
+import { readSnapshot, installWorkspace } from "../src/workspace.js"
+import { scopeFixture as workspacePlan, atomicPlan } from "./plan-fixture.js"
 import type { Plugin } from "@opencode/plugin"
 import { capabilities, matchCapability, snapshotGlob } from "../src/capabilities.js"
 import { failureDetails, readinessDetails } from "../src/diagnostics.js"
 import { isolatedCommand, protectEmbeddedChecks, validateCommand, verificationCommand } from "../src/verification.js"
+import { loadTask, provision } from "../src/coding.js"
 
 const ref = (modelID:string) => ({providerID:"fixture",modelID})
 const config = {...defaults,enabled:true,models:{l1:ref("junior"),l2:ref("middle"),l3:ref("senior"),auditor:ref("auditor")}}
@@ -123,17 +125,69 @@ test("snapshot glob remains bounded for repeated wildcards and long names",() =>
   assert.equal(snapshotGlob("a*".repeat(60)+"z","a".repeat(500)+"y"),false)
   assert.equal(snapshotGlob("src/*.?s","src/calc.ts"),true)
   assert.equal(snapshotGlob("*.rs","calc.ts"),false)
-  assert.throws(() => workspacePlan("/synthetic","Inspect the repository inputs.",{tasks:[{read:Array.from({length:129},(_,i)=>`file-${i}.txt`),write:[]}],tests:[]},1),/128-file/)
+  assert.equal(workspacePlan("/synthetic","Inspect the repository inputs.",{tasks:[{read:Array.from({length:129},(_,i)=>`file-${i}.txt`),write:[]}],tests:[]},1).files.length,129)
 })
 
-test("diagnostics never include raw errors and large reads enforce scoped limits",async t => {
+test("workspace plans and edits exceed former assignment, byte and file ceilings",async () => {
+  const objectives = Array.from({length:6},(_,i)=>`Inspect input ${i}.`)
+  const task = workspacePlan("/synthetic",objectives.join("\n"),{tasks:objectives.map((objective,i) =>
+    ({objective,read:[`file-${i}.txt`],write:[]}))})
+  assert.equal(task.schedule!.tasks.length,6)
+  assert.equal(task.expires,undefined)
+  assert.equal(task.schedule!.maxRequests,undefined)
+  const source = "source\n".repeat(5000)
+  const proposal = workspacePlan("/synthetic","Correct the current result.",{tasks:[{read:[],write:["README.md"]}],
+    verification:{profile:"documentation"}})
+  const ws = await provisionProject(proposal,new AbortController().signal)
+  try {
+    await ws.replace(source,"README.md")
+    assert.equal(await ws.read("README.md"),source)
+    assert.equal((await ws.inspect()).passed,true)
+  } finally { await rm(ws.path,{recursive:true,force:true}) }
+})
+
+test("private Python execution has no source-byte or case-count quota",async t => {
+  const root = await mkdtemp(join(tmpdir(),"goat-source-size-"))
+  t.after(()=>rm(root,{recursive:true,force:true}))
+  const source = "# source\n".repeat(5000)
+  const manifest = join(root,"task.json")
+  await writeFile(manifest,JSON.stringify({instruction:"Correct the assigned answer function.",filename:"answer.py",
+    initialSource:source+"def answer(): return 0\n",function:"answer",cases:Array.from({length:13},()=>({args:[],expected:42}))}))
+  const ws = await provision(await loadTask(manifest),new AbortController().signal)
+  t.after(async()=>{await ws.close();await rm(join(ws.path,".."),{recursive:true,force:true})})
+  await ws.replace(source+"def answer(): return 42\n")
+  assert.equal(await ws.read(),source+"def answer(): return 42\n")
+  assert.equal((await ws.inspect()).passed,true)
+})
+
+test("workspace authority has no GOAT wall-clock deadline",async t => {
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:1000})
+  const sessionHooks = new Map<string,(e:any)=>Promise<void>>()
+  const session = {id:"parent",agent:"build",location:{directory:"/synthetic"},permissions:[],model:{providerID:"fixture",id:"manager"}}
+  const ctx = {
+    location:session.location,storage:{get:async()=>config},session:{get:async()=>session,hook:async(name:string,fn:any)=>sessionHooks.set(name,fn),
+      generate:async()=>({text:JSON.stringify({tasks:[atomicPlan("Inspect the authorized repository inputs.")]})})},
+    permission:{assert:async()=>{}},tool:{hook:async()=>{},transform:async()=>{}},
+  } as unknown as Plugin.Context
+  const workspace = await installWorkspace(ctx,async()=>{throw Error("unexpected dispatch")})
+  await sessionHooks.get("prompt")!({sessionID:"parent",messageID:"user",prompt:{text:"Inspect the authorized repository inputs."}})
+  t.mock.timers.tick(3600000)
+  for (let i=0;i<50;i++) await sessionHooks.get("http.request")!({
+    sessionID:"parent",agent:"build",kind:"primary",model:session.model,request:new Request("http://localhost")})
+  assert.equal(workspace.status().status,"discovery")
+  workspace.cancel()
+  await assert.rejects(sessionHooks.get("http.request")!({
+    sessionID:"parent",agent:"build",kind:"primary",model:session.model,request:new Request("http://localhost")}),/revoked/)
+})
+
+test("diagnostics never include raw errors and large snapshots support scoped reads",async t => {
   const d = failureDetails(Error("Authorization: Bearer synthetic-secret"),"worker")
   assert.equal(d.code,"GOAT_PERMISSION_DENIED")
   assert.doesNotMatch(JSON.stringify(d),/Bearer|synthetic-secret/)
   const root = await mkdtemp(join(tmpdir(),"goat-ranges-"))
   t.after(() => rm(root,{recursive:true,force:true}))
   await writeFile(join(root,"large.ts"),"line\n".repeat(5000))
-  await assert.rejects(readSnapshot(root,"large.ts",new AbortController().signal))
+  assert.equal(await readSnapshot(root,"large.ts",new AbortController().signal),"line\n".repeat(5000))
   assert.equal(await readSnapshot(root,"large.ts",new AbortController().signal,{offset:1000,limit:2}),"line\nline")
   await assert.rejects(readSnapshot(root,"large.ts",new AbortController().signal,{offset:0,limit:2}))
 })
@@ -149,7 +203,8 @@ test("a Manager read admitted before cancellation never falls back to the live f
   const session = {id:"parent",agent:"build",location:{directory:root},permissions:[],model:{providerID:"fixture",id:"manager"}}
   const ctx = {
     location:{directory:root},storage:{get:async()=>({...config,enabled})},
-    session:{get:async()=>session,hook:async(name:string,fn:any)=>{sessionHooks.set(name,fn)}},
+    session:{get:async()=>session,hook:async(name:string,fn:any)=>{sessionHooks.set(name,fn)},
+      generate:async()=>({text:JSON.stringify({tasks:[atomicPlan("Inspect the approved repository input.")]})})},
     permission:{assert:async()=>{}},
     tool:{hook:async(name:string,fn:any)=>{toolHooks.set(name,fn)},transform:async(fn:any)=>fn({add:()=>{},update:(_name:string,update:any)=>update(readTool)})},
   } as unknown as Plugin.Context

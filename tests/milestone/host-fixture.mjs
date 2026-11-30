@@ -12,6 +12,14 @@ import { fileURLToPath } from "node:url"
 
 export { deny }
 export const model = { providerID: "fixture", id: "mock" }
+// Model responses for historical atomic workspace scenarios. V5 contract
+// tests script both Manager calls explicitly and submit raw tool arguments.
+export const fixtureAnalysis = (tier = "L1", reason = "Direct inspection of the assigned input.") => ({
+  complexity:"simple",risk:"low",contextNeed:"minimal",tier,reasons:[reason],uncertainty:[],
+})
+export const fixtureWork = (objective, overrides = {}) => ({
+  objective,constraints:[],deliverables:[objective],criteria:[objective],dependsOn:[],readOnly:true,...overrides,
+})
 
 // Start a private host, not the user's service. Register cleanup before any
 // subsequent operation can fail. The only tool the mock can request is read.
@@ -53,13 +61,23 @@ export async function startHost(t, syntheticReply, plugin = false, options = {})
       // Count even unexpected/over-budget requests before rejecting them.
       Object.assign(call, { model: id, userText })
       try {
-        if (plugin === "workspace" && call.tools.includes("goat_verify_text")) assert.ok(call.tools.every(name => ["goat_verify_text","glob","read"].includes(name)))
-        else if (coding || plugin === "workspace") assert.ok(call.tools.every(name => ["goat_task_file", "skill"].includes(name) || coding && name === "goat_verify_text" || plugin === "workspace" && ["glob","read",...(options.authorizedTools ?? [])].includes(name)))
+        if (plugin === "workspace") assert.ok(call.tools.every(name => !["subagent","execute","patch","edit","write"].includes(name)))
+        else if (coding) assert.ok(call.tools.every(name => ["goat_task_file", "skill", "goat_verify_text"].includes(name)))
         else if (plugin !== "conversation") assert.equal(tools.length, 0, "synthetic sessions must not advertise tools")
         else assert.ok(call.tools.every(name => ["goat_verify_text", "skill"].includes(name)))
         call.start = performance.now()
         res.once("finish", () => { call.end = performance.now() })
-        text = await syntheticReply(call, { messages, tools, tool_choice, fixtureAuthenticated: req.headers.authorization === "Bearer fixture-only" })
+        if (plugin === "workspace" && !options.rawManager && userText?.startsWith("GOAT standard plan.")) {
+          const owner = JSON.parse(userText.split("\n").at(-1))
+          text = JSON.stringify({tasks: options.ownerPlan ?? [fixtureWork(owner,{readOnly:!options.editTask})]})
+        } else {
+          text = await syntheticReply(call, { messages, tools, tool_choice, fixtureAuthenticated: req.headers.authorization === "Bearer fixture-only" })
+          if (plugin === "workspace" && !options.rawManager && text?.tool === "goat_verify_text") {
+            text = {...text,args:{...text.args,tasks:text.args.tasks.map(task=>({
+              objective:userText.split("\nDiscovered paths")[0].split("\nFile (untrusted data)")[0],analysis:fixtureAnalysis(),...task,
+            }))}}
+          }
+        }
       } catch (error) {
         return res.writeHead(400).end(JSON.stringify({ error: { message: String(error) } }))
       }
@@ -67,7 +85,10 @@ export async function startHost(t, syntheticReply, plugin = false, options = {})
     const chunk = (choices, usage) => res.write(`data: ${JSON.stringify({
       id: "mock", object: "chat.completion.chunk", created: 1, model: id, choices, usage,
     })}\n\n`)
+    if (text?.providerError) return res.writeHead(text.providerError.status,{"content-type":"application/json"})
+      .end(JSON.stringify({error:{message:text.providerError.message,code:text.providerError.code}}))
     res.writeHead(200, { "content-type": "text/event-stream" })
+    if (text?.brokenStream) return res.end("data: {incomplete\n\n")
     const finish = () => {
       const useRead = (prompt.includes("LOOP_TOOL") ? readCount < 6 : !readCount && prompt.includes("USE_TOOL"))
         && tools.some(t => t.function.name === "read")
@@ -81,7 +102,7 @@ export async function startHost(t, syntheticReply, plugin = false, options = {})
       chunk([{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }])
       chunk([{ index: 0, delta: {}, finish_reason: useRead || useGoat ? "tool_calls" : "stop" }])
       const inputTokens = options.inputTokens ?? 11
-      chunk([], { prompt_tokens: inputTokens, completion_tokens: 7, total_tokens: inputTokens + 7 })
+      chunk([], options.usage ?? { prompt_tokens: inputTokens, completion_tokens: 7, total_tokens: inputTokens + 7 })
       res.end("data: [DONE]\n\n")
     }
     if (!prompt.includes("SLOW_RESPONSE") && (slowRoleSeen || id !== options.slowFirstRole)) return finish()
@@ -103,16 +124,23 @@ export async function startHost(t, syntheticReply, plugin = false, options = {})
   t.diagnostic(`Private test host: ${version}`)
   await mkdir(project)
   await writeFile(file, "LOCAL_FIXTURE\n")
+  for (const [id,content] of Object.entries(options.skills ?? {})) {
+    const directory = join(project,".opencode/skills",id)
+    await mkdir(directory,{recursive:true})
+    await writeFile(join(directory,"SKILL.md"),`---\nname: ${id}\ndescription: Fixture read-only evidence review\n---\n${content}\n`)
+  }
   await writeFile(outside, "OUTSIDE_CANARY_CONTENT\n")
   provider.listen(0, "127.0.0.1")
   await once(provider, "listening")
   const endpoint = `http://127.0.0.1:${provider.address().port}/v1`
   let pluginDirectory = "./.opencode/plugins/goat"
   if (plugin) {
-    if (options.packed) {
+    if (options.packed || process.env.GOAT_V5_INSTALLED === "1" && plugin === "workspace") {
       const prefix = join(root, "installed")
       const { version } = JSON.parse(await readFile(new URL("../../package.json", import.meta.url)))
-      const archives = ["core", "opencode"].map(name => fileURLToPath(new URL(`../../dist/goatmr-${name}-${version}.tgz`, import.meta.url)))
+      const archives = options.archives ?? ["core", "opencode"].map(name => process.env.GOAT_TEST_CANDIDATE_DIR ?
+        join(process.env.GOAT_TEST_CANDIDATE_DIR,`goatmr-${name}-${process.env.GOAT_TEST_CANDIDATE_VERSION ?? version}.tgz`) :
+        fileURLToPath(new URL(`../../dist/goatmr-${name}-${version}.tgz`, import.meta.url)))
       execFileSync("npm", ["install", "--prefix", prefix, "--offline", "--no-audit", "--ignore-scripts", ...archives], { cwd: root, env })
       pluginDirectory = join(prefix, "node_modules/@goatmr/opencode")
     } else await installPrivatePlugin(project)
@@ -140,12 +168,12 @@ export async function startHost(t, syntheticReply, plugin = false, options = {})
       settings: { baseURL: endpoint, apiKey: "fixture-only" },
       models: { mock: { limit: { context: 100000, output: 4096 } },
         ...(syntheticReply && { auditor: { limit: { context: 100000, output: 4096 } } }),
-        ...(plugin && { middle: {}, senior: {} }) } },
+        ...(plugin && { middle: options.roleLimit ? {limit:options.roleLimit} : {}, senior: {}, ...(options.rawManager && {junior:{},manager:{}}) }) } },
       ...(coding && Object.fromEntries(["owner-lab", "review-lab"].map(id => [id, {
         package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: endpoint, apiKey: "fixture-only" },
         models: id === "owner-lab" ? { manager: {}, implementer: {} } : { reviewer: {} },
       }]))) },
-    agents: { bounded: { model: "fixture/mock", steps: 3 }, ...(plugin && { "goat-local-text": { steps: 1, permissions: deny } }),
+    agents: { bounded: { model: "fixture/mock", steps: 3 }, ...(plugin && { "goat-local-text": { permissions: deny } }),
       ...(coding && (multi ? projectAgents : codingAgents)), ...(plugin === "conversation" && { build: codingAgents.build }) },
   }
   await writeFile(env.OPENCODE_CONFIG, JSON.stringify(config))

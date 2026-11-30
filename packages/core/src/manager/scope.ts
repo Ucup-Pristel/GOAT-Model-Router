@@ -1,5 +1,5 @@
 import type { OriginalIntent, ScopeFinding, TaskSpecification } from "./contracts.js"
-import { highRiskTerm } from "./routing.js"
+import { highRiskTerm, normalizeRiskText, reportPrefix } from "./routing.js"
 import { isProhibitionText } from "./validate.js"
 
 const outOfScopeAction = /\b(?:deploy(?:ment|ing|ed|s)?|publish(?:ing|ed|es)?|releas(?:e|ing|ed|es)?|ship(?:ping|ped|ment|s)?|push(?:ing|ed|es)?)\b/i
@@ -76,8 +76,8 @@ function isStatusReport(clause: string): boolean {
  * Results must not be used as hard execution enforcement; Task 3 owns that.
  */
 function collectFindingsFromText(text: string, taskId?: string): ScopeFinding[] {
-  const clauses = text
-    .split(/[,.;!?\n:]+|->|=>|\s+(?:and|then|also|plus|but|or|however|yet|while|whereas|as well as|along with)\s+|\s+[-—|]\s+|\s+&\s+|\s+\/\s+|\s+\+\s+/i)
+  const clauses = normalizeRiskText(text)
+    .split(/[,;!?\n:]+|\.(?=\s|$)|->|=>|\s+(?:and|then|also|plus|but|or|however|yet|while|whereas|as well as|along with)\s+|\s+[-—|]\s+|\s+&\s+|\s+\/\s+|\s+\+\s+/i)
     .flatMap(splitConnectorActions)
     .map((clause) => stripPolitePrefix(clause.trim().replace(/^(?:[-*+]|\d+[)])\s+/, "")).toLowerCase())
     .filter(Boolean)
@@ -87,11 +87,12 @@ function collectFindingsFromText(text: string, taskId?: string): ScopeFinding[] 
     const detection = stripPathTokens(clause)
     if (!detection) continue
     if (isProhibitionText(detection)) continue
+    if (detection === "deployment" && /^\s*(?:[-*+]\s+)?deployment:\s*\S/im.test(text)) continue
     if (seen.has(detection)) continue
     seen.add(detection)
     if (isStatusReport(detection)) continue
     const change = changeVerb.exec(detection)
-    const verb = change ?? planningVerbPrefix.exec(detection)
+    const verb = change ?? planningVerbPrefix.exec(detection) ?? reportPrefix(detection)
     const object = verb ? verbObject(detection, verb[0]) : detection
     const action = outOfScopeAction.exec(object)
     if (verb) {
@@ -103,12 +104,13 @@ function collectFindingsFromText(text: string, taskId?: string): ScopeFinding[] 
       } else if (documentaryObject.test(object)) continue
     }
     // Intent risk is independent of the proposed objective, tier, and reasoner.
-    const term = taskId === undefined && highRiskTerm(detection)
+    const term = highRiskTerm(detection,text)
     if (term) findings.push({
       code: "high-risk-instruction",
       severity: "review",
-      message: `Original instruction contains a high-risk term (${term}); human review is required.`,
+      message: `Check the requested operation against the approved scope: ${JSON.stringify(clause)}.`,
       evidence: clause,
+      ...(taskId && {taskId}),
     })
     if (verb && !change) continue
     if (scopeAllowPatterns.some((pattern) => pattern.test(detection))) continue
@@ -145,8 +147,8 @@ export function collectRiskFindings(task: Pick<TaskSpecification, "id"> & { risk
   if (task.risk !== "high") return []
   return [{
     code: "high-risk-task",
-    severity: "review",
-    message: `Task ${task.id} is classified high risk. Human review is required before dispatch.`,
+    severity: "advisory",
+    message: `Task ${task.id} has high assessed risk; verify its conclusions in independent audit.`,
     evidence: "risk=high",
     taskId: task.id,
   }]

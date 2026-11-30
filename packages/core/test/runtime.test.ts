@@ -36,7 +36,7 @@ test("runtime authorization intersects host, owner, and task policies fail-close
   assert.equal(authorizeRuntimeOperation(denyAllRuntimePolicy, "filesystem_read").allowed, false)
 })
 
-test("runtime lifecycle cannot execute before authorization and stops at budgets or cancellation", () => {
+test("runtime lifecycle requires authorization, ignores elapsed-time hints and permits cancellation", () => {
   const intent = createIntent({ id: "intent-1", instruction: "Update the fixture.", acceptanceCriteria: ["passes"] })
   const run = createRuntimeRun({ id: "run-1", intent, task, budget: { ...dryRunBudget, maxModelRequests: 1, maxDurationMs: 10 } })
   assert.throws(() => beginRuntimeRun(run, "filesystem_write", "fixture.txt"), /authorized/)
@@ -45,7 +45,7 @@ test("runtime lifecycle cannot execute before authorization and stops at budgets
   const authorized = recordRuntimeAuthorization(run, policy, "filesystem_write", "fixture.txt")
   const running = beginRuntimeRun(authorized, "filesystem_write", "fixture.txt", 100)
   assert.equal(running.state, "running")
-  assert.equal(assertRuntimeBudget(running, 111).state, "blocked")
+  assert.equal(assertRuntimeBudget(running, 3600100).state, "running")
   assert.equal(cancelRuntimeRun(running, "owner cancelled").state, "cancelled")
 })
 

@@ -12,6 +12,8 @@ Earlier regression tests exercised the single-file Python coding profile against
 
 These results cover plugin loading, RPC, model selection, ordinary Build prompts and child sessions. They do not establish beta package lifecycle support on the two earlier hosts. The development SDK is pinned to `@opencode/plugin@2.3.2`; the running host supplies the plugin API.
 
+**2.4.2 pending Owner review:** A session-scoped native form can be listed by the API while an already-open TUI still shows the running tool and composer. In V6.2 `/goat status` identifies pending review. Attach a fresh ordinary TUI to the **same parent session** to answer the original form. This is an [open upstream delivery limitation](opencode-2.4.2-session-form.md), not a GOAT UI fix.
+
 ## Workspace verifier
 
 Python verification still requires `/usr/bin/python3`, `/proc`, Landlock ABI ≥3 and `libseccomp.so.2`. Checkout application still uses the protected Linux Python helper, regardless of source language. Native `glob` needs OpenCode's ripgrep helper. macOS/Windows write-back and ARM execution are not validated.
@@ -20,13 +22,13 @@ Node, TypeScript and Rust checks use `/usr/bin/bwrap`, `/usr/bin/systemd-run` an
 
 System executables are fixed: `/usr/bin/node`, `/usr/bin/cargo`, `/usr/bin/gcc`. TypeScript uses the installed `typescript` package resolved alongside the adapter; a missing compiler fails closed. Dependencies must be present in the approved snapshot/toolchain; GOAT neither installs packages nor accesses registries. Large/dependency-heavy projects can therefore be unsupported even when their language has a profile.
 
-Documentation and JSON checks require no Python test suite; read-only analysis requires neither a test suite nor checkout staging. See [verification](verification.md) and the [patch report](runtime-compatibility-patch.md).
+Documentation and JSON checks require no Python test suite; read-only analysis requires neither a test suite nor checkout staging. See [verification](verification.md) and the [candidate report](runtime-patch-v5.md).
 
 ## Native tools and MCP
 
 The implementation uses real `@opencode/plugin@2.3.2` APIs, tested on OpenCode **2.4.2**: `ctx.tool.list/transform/hook`, session creation/context/permissions, request hooks and `ctx.permission.assert`. It does not use a fabricated MCP execution or host sandbox API.
 
-Workers receive native `read`/`glob` names backed by their assigned snapshots; scoped edits still use `goat_task_file`. Original checkout native editing is not granted. Child identity, parent, model, permissions, depth and request budget remain bound throughout execution. Recursive GOAT, subagents, Code Mode and permission-management tools are unavailable to children.
+Workers receive native `read`/`glob` names backed by their assigned snapshots; scoped edits still use `goat_task_file`. Original checkout native editing is not granted. Child identity, parent, model, permissions, depth and any explicit signed-owner request policy remain bound throughout execution. Recursive GOAT, subagents, Code Mode and permission-management tools are unavailable to children.
 
 External tool grants are opt-in plugin **operator options**, separate from model proposals and `/goat on`:
 
@@ -50,4 +52,6 @@ Use actual installed catalog IDs and exact inputs. `/workspace` above must be th
 
 **MCP trust boundary:** OpenCode executes MCP servers outside GOAT's process sandbox. An operator must vet effects and confine local servers (or use a service with independently enforced scope). A name or `readOnlyHint` is not sufficient. `effect: "read"` is an explicit operator classification plus per-call permission, not proof of server isolation. GOAT cannot safely admit untrusted/mutating MCP operations or promise containment of a misconfigured remote service. The acceptance fixture launches the real rust-anything server in its own network-disabled, read-only bubblewrap sandbox; CodeGraph transport uses a synthetic mock server.
 
-The new ordinary workspace path still targets Standard Build sessions. Existing signed Resink planning remains covered by regression tests; ordinary Resink workspace admission has not been expanded.
+Without legacy grants, Workers and Auditors can request registered native MCP tools under inherited native permission and per-call effect review. Skills are loaded natively. Catalog availability or GOAT admission does not imply native approval. See the [V4 capability evidence](runtime-patch-v4.md).
+
+Standard and Resink both run in ordinary top-level Build sessions. Neither requires a signed launcher.

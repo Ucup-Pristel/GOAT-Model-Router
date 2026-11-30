@@ -39,7 +39,7 @@ export default Plugin.define({
           for (const model of Object.values(validated.models)) if (model && !available.some((candidate) => candidate.providerID === model.providerID && candidate.id === model.modelID)) throw new Error(`Unavailable model: ${model.providerID}/${model.modelID}. Reopen /goat router and select an enabled model.`)
         }
         await ctx.storage.set("config", validated)
-        if (JSON.stringify(previous) !== JSON.stringify(validated)) dispatchText.cancel()
+        if (JSON.stringify(previous) !== JSON.stringify(validated)) await dispatchText.cancel()
         return { config: validated }
       },
       listModels: async () => {
@@ -54,15 +54,15 @@ export default Plugin.define({
         if (verb === "on" || verb === "off") {
           config = { ...config, enabled: verb === "on" }
           await ctx.storage.set("config", config)
-          if (verb === "off") dispatchText.cancel()
-          const profile = dispatchText.workspace ? `${workspaceBlock} Use /goat router to assign tool-capable Workers and a different Auditor, then select Standard in /goat mode and send a plain Build prompt.` : "Use the configured private execution profile."
+          if (verb === "off") await dispatchText.cancel()
+          const profile = dispatchText.workspace ? `${workspaceBlock} Use /goat router to assign tool-capable Workers and a different Auditor, then send a plain Build prompt.` : "Use the configured private execution profile."
           return { text: verb === "on" ? `GOAT ON. ${profile}` : "GOAT OFF." }
         }
         if (verb === "mode") {
           const mode = args[0]
           if (mode !== "standard" && mode !== "resink") return { text: "Usage: /goat mode standard|resink" }
           config = { ...config, mode }
-          dispatchText.cancel()
+          await dispatchText.cancel()
           await ctx.storage.set("config", config)
           return { text: `GOAT mode: ${mode}.` }
         }
@@ -71,10 +71,10 @@ export default Plugin.define({
           const progress = dispatchText.status()
           const available = (await ctx.model.list()).data.filter(model => model.enabled !== false).map((model) => ({ providerID: model.providerID, modelID: model.id }))
           const profile = dispatchText.workspace
-            ? (config.mode === "standard" ? workspaceBlock : "Select Standard in /goat mode for ordinary workspace edits.")
+            ? workspaceBlock
             : "Private execution profile"
           const activity = dispatchText.workspace && progress
-            ? `\nWorkspace: ${progress.status}. See the GOAT tool receipt for checks, applied files and conflicts.`
+            ? `\nWorkspace: ${progress.status}. ${progress.status==="pending_review" ? "A native Owner form is pending. If it is not visible, attach a fresh OpenCode TUI to the same parent session." : "See the GOAT tool receipt for checks, applied files and conflicts."}`
             : progress ? `\nTask execution: ${JSON.stringify(progress)}` : ""
           return { text: `Enabled: ${config.enabled}\nMode: ${config.mode}\nShared across locations loading GOAT in this OpenCode database.\nManager: ${config.inheritManagerModel ? "inherit session model" : modelStatus(config.models.manager, available)}\nL1: ${modelStatus(config.models.l1, available)}\nL2: ${modelStatus(config.models.l2, available)}\nL3: ${modelStatus(config.models.l3, available)}\nAuditor: ${modelStatus(config.models.auditor, available)}\nOrchestration: ${profile}${activity}${latest ? `\nLast coding turn: ${JSON.stringify(latest)}` : ""}` }
         }
@@ -112,7 +112,7 @@ export default Plugin.define({
           : { status: result.status, readiness: result.readiness, result: serializableResult }
       },
       runModelOnly: async (input) => {
-        if (process.env.GOAT_LIVE_PROFILE && ctx.location?.directory === process.env.GOAT_TEXT_PROJECT) throw Error("Model-only probe disabled on live profiles")
+         if (dispatchText.workspace || process.env.GOAT_LIVE_PROFILE && ctx.location?.directory === process.env.GOAT_TEXT_PROJECT) throw Error("Model-only probe disabled on workspace and live profiles")
         const { confirm } = input as { confirm: string }
         if (confirm !== "GOAT_MODEL_ONLY_SYNTHETIC") throw new Error("Model-only POC requires explicit synthetic confirmation")
         if (modelOnlyState !== "ready") throw new Error(`Model-only POC is unavailable: ${modelOnlyState}`)

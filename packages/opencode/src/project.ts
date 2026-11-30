@@ -3,12 +3,15 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { sandbox } from "./coding.js"
-import { digest, ProjectFileRefusal, validateSchedule, type ProjectFile, type Schedule } from "@goatmr/core"
+import { AssignedFileAbsent, digest, ProjectFileRefusal, validateSchedule, type ProjectFile, type Schedule, type TaskAnalysis } from "@goatmr/core"
+import type { PlannedWork } from "./manager-plan.js"
 import { isolatedCommand, protectEmbeddedChecks, selectVerification, verificationCommand, type Verification } from "./verification.js"
 
 export type ProjectTask = {
-  instruction: string; location: string; expires: number; userPlan?: string[]
+  instruction: string; location: string; expires?: number; userPlan?: string[]
   schedule?: Schedule
+  managerPlan?: { tasks: PlannedWork[]; analyses: TaskAnalysis[]; clarifications?: (string|undefined)[];
+    answers?: {question:string;answer:string}[] }
   files: ProjectFile[]
   verification?: Verification
 }
@@ -18,16 +21,16 @@ export type ProjectTask = {
 export async function authorizedProject(path: string, location: string, instruction: string) {
   const { payload, signature } = JSON.parse(await readFile(path, "utf8"))
   const key = createPublicKey(process.env.GOAT_OWNER_PUBLIC_KEY ?? "")
-  if (key.asymmetricKeyType !== "ed25519" || typeof payload !== "string" || payload.length > 131072 ||
+  if (key.asymmetricKeyType !== "ed25519" || typeof payload !== "string" ||
       !verify(null, Buffer.from(payload), key, Buffer.from(signature, "base64"))) throw Error("Invalid owner signature")
   const task: ProjectTask = JSON.parse(payload)
-  if (task.location !== location || task.instruction !== instruction || instruction.length > 2048 || !Number.isSafeInteger(task.expires) ||
-    task.userPlan !== undefined && (!Array.isArray(task.userPlan) || task.userPlan.length > 4 || task.userPlan.some(s => typeof s !== "string" || !s.trim() || s.length > 512)) ||
-    Date.now() >= task.expires || !Array.isArray(task.files) || task.files.length > 20 ||
+  if (task.location !== location || task.instruction !== instruction || !Number.isSafeInteger(task.expires) ||
+    task.userPlan !== undefined && (!Array.isArray(task.userPlan) || task.userPlan.some(s => typeof s !== "string" || !s.trim())) ||
+    task.expires === undefined || Date.now() >= task.expires || !Array.isArray(task.files) ||
     !task.files.some(f => f.role === "edit") || !task.files.some(f => f.role === "test") ||
-    task.files.some(f => !/^(?:[A-Za-z0-9_-]+\/){0,5}[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(f.path) ||
-      f.path.length > 128 || !["edit", "read", "test"].includes(f.role) ||
-      (f.source === null ? f.role !== "edit" : typeof f.source !== "string" || Buffer.byteLength(f.source) > 16384) ||
+    task.files.some(f => !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/.test(f.path) ||
+      !["edit", "read", "test"].includes(f.role) ||
+      (f.source === null ? f.role !== "edit" : typeof f.source !== "string") ||
       f.role === "test" && !/^(?:[A-Za-z_]\w*\/)*[A-Za-z_]\w*\.py$/.test(f.path)) ||
     new Set(task.files.map(f => f.path)).size !== task.files.length) throw Error("Outside owner authorization")
   validateSchedule(task)
@@ -37,16 +40,16 @@ export async function authorizedProject(path: string, location: string, instruct
 // Materialize only complete rounds into the private host test tree, in signed
 // file order. Validate the previous disk image before writing any changes.
 export async function syncProject(ws: Pick<Awaited<ReturnType<typeof provisionProject>>, "read" | "replace">,
-  disk: ProjectTask["files"], integrated: ProjectTask["files"], signal: AbortSignal, expires: number) {
+  disk: ProjectTask["files"], integrated: ProjectTask["files"], signal: AbortSignal, expires?: number) {
   function checkActive() {
     signal.throwIfAborted()
-    if (Date.now() >= expires) throw Error("Owner authorization expired")
+    if (expires !== undefined && Date.now() >= expires) throw Error("Owner authorization expired")
   }
   for (const file of disk) {
     checkActive()
     let current: string | null
     try { current = await ws.read(file.path) }
-    catch (e) { if (!(e instanceof ProjectFileRefusal)) throw e; current = null }
+    catch (e) { if (!(e instanceof AssignedFileAbsent)) throw e; current = null }
     if (current !== file.source) throw Error(`Stale integration input: ${file.path}`)
   }
   for (const [i,file] of disk.entries()) {
@@ -73,17 +76,17 @@ export async function provisionProject(task: ProjectTask, signal: AbortSignal) {
     if (file.source !== null) await writeFile(join(path, file.path), file.source, { flag: "wx", mode: 0o600 })
   }
   async function read(name?: string) {
-    if (!name || !files.has(name)) throw Error("Outside assigned files")
+    if (!name || !files.has(name)) throw new ProjectFileRefusal("Outside assigned files")
     try { return await readFile(join(path, name), "utf8") }
     catch (e) {
       if (notYetCreated.has(name) && (e as NodeJS.ErrnoException).code === "ENOENT") {
-        throw new ProjectFileRefusal("Assigned new file does not exist yet")
+        throw new AssignedFileAbsent("Assigned new file does not exist yet")
       }
       throw e
     }
   }
   async function replace(source: string, name?: string) {
-    if (!name || !files.has(name) || Buffer.byteLength(source) > 16384) throw Error("Outside assigned writes")
+    if (!name || !files.has(name)) throw new ProjectFileRefusal("Outside assigned writes")
     if (files.get(name)!.role !== "edit") throw new ProjectFileRefusal("Assigned file is read-only")
     // Only the broker can write this fresh tree. Test processes see it read-only.
     await writeFile(join(path, name), source, { mode: 0o600 })
@@ -108,7 +111,7 @@ export async function provisionProject(task: ProjectTask, signal: AbortSignal) {
     for (const f of files.values()) {
       let after: string | null
       try { after = await read(f.path) }
-      catch (e) { if (f.source !== null || !(e instanceof ProjectFileRefusal)) throw e; after = null }
+      catch (e) { if (f.source !== null || !(e instanceof AssignedFileAbsent)) throw e; after = null }
       if (after !== f.source) changes.push({ path: f.path, before: f.source, after, sha256: digest(after!) })
     }
     if (command) {
@@ -148,7 +151,7 @@ export function provisionAnalysis(task: ProjectTask, signal: AbortSignal) {
   return {path:"",read:async (path?:string) => {
     signal.throwIfAborted()
     const f = task.files.find(f => f.path === path)
-    if (!f || f.source === null) throw Error("Outside assigned files")
+    if (!f || f.source === null) throw new ProjectFileRefusal("Outside assigned files")
     return f.source
-  },replace:async () => { throw Error("Analysis is read-only") },inspect,close:async () => {}}
+  },replace:async () => { signal.throwIfAborted(); throw new ProjectFileRefusal("Analysis is read-only") },inspect,close:async () => {}}
 }
